@@ -1332,13 +1332,45 @@ def datos_para_emergencia(conn, usuario_id: str) -> dict:
         if parte
     )
     contactos = perfil["contactos"]
+    historial = perfil["historial"]
+    # Los nombres de las enfermedades, no sus ids, para que el panel no tenga que buscar el catálogo
+    enfermedades = conn.execute(
+        text("""
+            SELECT e.titulo
+            FROM usuario_enfermedad ue
+            JOIN enfermedad e ON e.id = ue.enfermedad_id
+            WHERE ue.usuario_id = :id
+            ORDER BY ue.creado_en, ue.enfermedad_id
+        """),
+        {"id": usuario_id},
+    ).scalars().all()
+    medicinas = conn.execute(
+        text("""
+            SELECT m.nombre, m.dosis
+            FROM medicina m
+            JOIN historial_medico h ON h.id = m.historial_id
+            WHERE h.usuario_id = :id
+            ORDER BY m.nombre
+        """),
+        {"id": usuario_id},
+    ).mappings().all()
     return {
         "nombre": nombre,
         # El de la cuenta, para que Cruz Roja pueda llamarle a la persona
         "telefono": perfil["telefono"],
-        "alergias": perfil["historial"]["alergias"],
-        "tipo_sangre": perfil["historial"]["tipo_sangre"],
+        "alergias": historial["alergias"],
+        "tipo_sangre": historial["tipo_sangre"],
         "contacto": contactos[0]["telefono"] if contactos else None,
+        # Lo que el panel despliega en "Ver historial médico"
+        "fecha_nacimiento": perfil["fecha_nacimiento"],
+        "enfermedades": list(enfermedades),
+        "antecedentes": historial["antecedentes"],
+        "notas": historial["notas"],
+        "medicinas": [{"nombre": fila["nombre"], "dosis": fila["dosis"]} for fila in medicinas],
+        "contactos": [
+            {"nombre": c["nombre"], "telefono": c["telefono"], "parentesco": c["parentesco"]}
+            for c in contactos
+        ],
     }
 
 

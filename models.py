@@ -131,6 +131,17 @@ class MedicinaRespuesta(BaseModel):
     creado_en: datetime
 
 
+class MedicinaEmergencia(BaseModel):
+    nombre: str
+    dosis: str | None = None
+
+
+class ContactoEmergencia(BaseModel):
+    nombre: str
+    telefono: str
+    parentesco: str = ""
+
+
 class DatosEmergencia(BaseModel):
     """Copia de la ficha guardada con la emergencia. contacto es el primer contacto, o null."""
 
@@ -140,6 +151,14 @@ class DatosEmergencia(BaseModel):
     alergias: str
     tipo_sangre: str | None
     contacto: str | None
+    # El resto del historial para que Cruz Roja lo despliegue en el panel. Todo es null en las
+    # emergencias sin cuenta y en las que se guardaron antes de que se copiara.
+    fecha_nacimiento: str | None = None
+    enfermedades: list[str] | None = None
+    antecedentes: list[str] | None = None
+    notas: str | None = None
+    medicinas: list[MedicinaEmergencia] | None = None
+    contactos: list[ContactoEmergencia] | None = None
 
 
 class EmergenciaRespuesta(BaseModel):

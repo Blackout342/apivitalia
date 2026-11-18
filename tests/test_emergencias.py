@@ -4,6 +4,7 @@ Llaman a las funciones del endpoint directo, así corren aunque falte el cliente
 import builtins
 import json
 import os
+import sqlite3
 import unittest
 from datetime import datetime
 from pathlib import Path
@@ -186,6 +187,77 @@ class PanelSinColumnasNuevasTest(unittest.TestCase):
         self.assertEqual(len(emergencias), 1)
         respuesta = views.EmergenciaRespuesta(**emergencias[0])
         self.assertIsNone(respuesta.descripcion)
+
+
+
+class HistorialEnLaEmergenciaTest(unittest.TestCase):
+    """El SOS copia el historial completo para que el panel lo despliegue."""
+
+    def setUp(self):
+        # PARSE_DECLTYPES hace que la columna DATE regrese una fecha como en MySQL, no texto
+        self.engine = create_engine("sqlite+pysqlite:///:memory:", poolclass=StaticPool,
+                                    connect_args={"check_same_thread": False, "detect_types": sqlite3.PARSE_DECLTYPES})
+        self.addCleanup(self.engine.dispose)
+        with self.engine.begin() as conn:
+            for tabla in (
+                "usuario (id TEXT PRIMARY KEY, telefono TEXT, correo TEXT, nombre TEXT, apellido_paterno TEXT,"
+                " apellido_materno TEXT, fecha_nacimiento DATE, activo INTEGER)",
+                "historial_medico (id TEXT PRIMARY KEY, usuario_id TEXT, tipo_sangre TEXT, alergias TEXT, notas TEXT)",
+                "enfermedad (id TEXT PRIMARY KEY, titulo TEXT, activa INTEGER)",
+                "usuario_enfermedad (usuario_id TEXT, enfermedad_id TEXT, creado_en DATETIME)",
+                "antecedente (id TEXT PRIMARY KEY, historial_id TEXT, descripcion TEXT, creado_en DATETIME)",
+                "contacto (id TEXT PRIMARY KEY, usuario_id TEXT, nombre TEXT, telefono TEXT, parentesco TEXT, creado_en DATETIME)",
+                "medicina (id TEXT PRIMARY KEY, historial_id TEXT, nombre TEXT, dosis TEXT)",
+                "emergencia (id TEXT PRIMARY KEY, usuario_id TEXT, latitud NUMERIC, longitud NUMERIC,"
+                " telefono_llamado TEXT, origen TEXT, datos_enviados TEXT, creado_en DATETIME,"
+                " descripcion TEXT, transcripcion TEXT, descrita_en DATETIME)",
+                "aviso (id TEXT PRIMARY KEY, usuario_id TEXT, titulo TEXT, contenido TEXT, creado_en DATETIME)",
+            ):
+                conn.exec_driver_sql("CREATE TABLE " + tabla)
+            for sql in (
+                f"INSERT INTO usuario VALUES ('{USUARIO}', '8112345678', NULL, 'Rosa', 'Garza', NULL, '1951-03-02', 1)",
+                f"INSERT INTO historial_medico VALUES ('h1', '{USUARIO}', 'O+', 'Penicilina', 'Usa marcapasos')",
+                "INSERT INTO enfermedad VALUES ('diabetes', 'Diabetes', 1), ('cardiaca', 'Enfermedad del corazón', 1)",
+                f"INSERT INTO usuario_enfermedad VALUES ('{USUARIO}', 'diabetes', '2026-01-01'),"
+                f" ('{USUARIO}', 'cardiaca', '2026-01-02')",
+                "INSERT INTO antecedente VALUES ('a1', 'h1', 'Infarto en 2019', '2026-01-01')",
+                f"INSERT INTO contacto VALUES ('c1', '{USUARIO}', 'Luis', '8187654321', 'Hijo', '2026-01-01'),"
+                f" ('c2', '{USUARIO}', 'Ana', '8111111111', NULL, '2026-01-02')",
+                "INSERT INTO medicina VALUES ('m1', 'h1', 'Metformina', '850 mg'), ('m2', 'h1', 'Aspirina', NULL)",
+            ):
+                conn.exec_driver_sql(sql)
+        previos = views.engine, views.ahora
+        views.engine = self.engine
+        views.ahora = lambda: datetime(2026, 11, 11, 20, 0, 0)
+        self.addCleanup(lambda: (setattr(views, "engine", previos[0]), setattr(views, "ahora", previos[1])))
+
+    def test_la_emergencia_trae_el_historial(self):
+        cuerpo = {"latitud": 25.67, "longitud": -100.31, "telefono_llamado": "14771477", "origen": "telefono"}
+        views.guardar_emergencia(USUARIO, cuerpo)
+        datos = views.EmergenciaRespuesta(**views.listar_emergencias()[0]).datos_enviados
+        self.assertEqual(datos.nombre, "Rosa Garza")
+        self.assertEqual(datos.contacto, "8187654321")
+        self.assertEqual(datos.fecha_nacimiento, "1951-03-02")
+        self.assertEqual(datos.enfermedades, ["Diabetes", "Enfermedad del corazón"])
+        self.assertEqual(datos.antecedentes, ["Infarto en 2019"])
+        self.assertEqual(datos.notas, "Usa marcapasos")
+        self.assertEqual([(m.nombre, m.dosis) for m in datos.medicinas], [("Aspirina", None), ("Metformina", "850 mg")])
+        self.assertEqual([(c.nombre, c.parentesco) for c in datos.contactos], [("Luis", "Hijo"), ("Ana", "")])
+
+    def test_sin_cuenta_y_las_de_antes_no_traen_historial(self):
+        views.guardar_emergencia(None, {"latitud": 25.67, "longitud": -100.31, "telefono_llamado": "911"})
+        with self.engine.begin() as conn:
+            conn.exec_driver_sql(
+                "INSERT INTO emergencia (id, usuario_id, latitud, longitud, telefono_llamado, datos_enviados, creado_en)"
+                f" VALUES ('{EMERGENCIA}', '{USUARIO}', 25.67, -100.31, '911',"
+                " '{\"nombre\": \"Rosa\", \"alergias\": \"\", \"tipo_sangre\": null, \"contacto\": null}', '2026-01-01')"
+            )
+        for fila in views.listar_emergencias():
+            datos = views.EmergenciaRespuesta(**fila).datos_enviados
+            with self.subTest(usuario=fila["usuario_id"]):
+                self.assertIsNone(datos.enfermedades)
+                self.assertIsNone(datos.medicinas)
+                self.assertIsNone(datos.contactos)
 
 
 if __name__ == "__main__":

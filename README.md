@@ -201,7 +201,7 @@ Con token. Registra una medicina que el usuario anota por su cuenta. Body: `{ "i
 
 ### `POST /usuarios/{id}/emergencias`
 
-Con token. Lo manda el botón de emergencia del reloj o del celular. Body: `{ "latitud", "longitud", "telefono_llamado" }`, por ejemplo `{ "latitud": 25.671380, "longitud": -100.309765, "telefono_llamado": "911" }`. El servidor llena `datos_enviados` con la ficha de la cuenta del token: nombre completo, alergias, tipo de sangre y el teléfono del primer contacto (null si no tiene). Esa copia no cambia aunque después se edite el perfil. 201 con `{ "id", "usuario_id", "latitud", "longitud", "telefono_llamado", "datos_enviados", "creado_en" }`.
+Con token. Lo manda el botón de emergencia del reloj o del celular. Body: `{ "latitud", "longitud", "telefono_llamado" }`, por ejemplo `{ "latitud": 25.671380, "longitud": -100.309765, "telefono_llamado": "911" }`. El servidor llena `datos_enviados` con la ficha de la cuenta del token: nombre completo, alergias, tipo de sangre y el teléfono del primer contacto (null si no tiene). También copia el resto del historial para que el panel de Cruz Roja lo despliegue: `fecha_nacimiento`, `enfermedades` (los nombres), `antecedentes`, `notas`, `medicinas` (`nombre` y `dosis`) y `contactos` (`nombre`, `telefono` y `parentesco`). Esos campos son null en las emergencias sin cuenta y en las que se guardaron antes de que se copiaran. Esa copia no cambia aunque después se edite el perfil. 201 con `{ "id", "usuario_id", "latitud", "longitud", "telefono_llamado", "datos_enviados", "creado_en" }`.
 
 - 403: el token es de otra cuenta
 - 404: no existe esa cuenta
