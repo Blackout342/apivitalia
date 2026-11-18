@@ -592,6 +592,19 @@ def asegurar_esquema() -> None:
                 ALTER TABLE emergencia
                 ADD COLUMN origen VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL AFTER telefono_llamado
             """))
+        # Lo que la persona cuenta con su voz después de pedir ayuda (PATCH .../emergencias/{id}).
+        # En el servidor se agregan con sql/descripcion_emergencia.sql
+        for columna, tipo in (
+            ("descripcion", "VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL"),
+            ("transcripcion", "TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL"),
+            ("descrita_en", "DATETIME NULL"),
+        ):
+            existe = conn.execute(text("""
+                SELECT COUNT(*) FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'emergencia' AND COLUMN_NAME = :columna
+            """), {"columna": columna}).scalar()
+            if not existe:
+                conn.execute(text(f"ALTER TABLE emergencia ADD COLUMN {columna} {tipo}"))
         # NULL significa «No sé». La columna ya podía serlo; se deja explícito.
         conn.execute(text("""
             ALTER TABLE historial_medico
@@ -1455,24 +1468,98 @@ def clave_cruz_roja(authorization: str | None = Header(default=None)) -> None:
 def listar_emergencias():
     """Todas las emergencias, la más nueva primero. Solo para el panel de Cruz Roja."""
     try:
-        with engine.connect() as conn:
-            filas = conn.execute(text("""
-                SELECT id, usuario_id, latitud, longitud, telefono_llamado, origen, datos_enviados, creado_en
-                FROM emergencia
-                ORDER BY creado_en DESC, id
-            """)).mappings().all()
+        filas = leer_emergencias(COLUMNAS_EMERGENCIA)
     except SQLAlchemyError:
-        logging.exception("No se pudieron leer las emergencias")
-        raise ErrorAPI(503, "No se pudo consultar la base de datos")
+        # Si la base todavía no tiene las columnas de sql/descripcion_emergencia.sql, el panel sigue
+        # funcionando con las de antes, solo sin "Qué pasó"
+        try:
+            filas = leer_emergencias(COLUMNAS_EMERGENCIA_BASE)
+            logging.warning("La tabla emergencia no tiene las columnas de descripción. Corre sql/descripcion_emergencia.sql")
+        except SQLAlchemyError:
+            logging.exception("No se pudieron leer las emergencias")
+            raise ErrorAPI(503, "No se pudo consultar la base de datos")
 
-    emergencias = []
-    for fila in filas:
-        # MySQL regresa la columna JSON como texto.
-        enviados = fila["datos_enviados"]
-        if isinstance(enviados, str):
-            enviados = json.loads(enviados)
-        emergencias.append(dict(fila, datos_enviados=enviados))
-    return emergencias
+    return [emergencia_desde_fila(fila) for fila in filas]
+
+
+def leer_emergencias(columnas: str):
+    with engine.connect() as conn:
+        return conn.execute(text(f"""
+            SELECT {columnas}
+            FROM emergencia
+            ORDER BY creado_en DESC, id
+        """)).mappings().all()
+
+
+COLUMNAS_EMERGENCIA_BASE = "id, usuario_id, latitud, longitud, telefono_llamado, origen, datos_enviados, creado_en"
+
+
+COLUMNAS_EMERGENCIA = """id, usuario_id, latitud, longitud, telefono_llamado, origen, datos_enviados, creado_en,
+                descripcion, transcripcion, descrita_en"""
+
+
+def emergencia_desde_fila(fila) -> dict:
+    """MySQL regresa la columna JSON como texto."""
+    enviados = fila["datos_enviados"]
+    if isinstance(enviados, str):
+        enviados = json.loads(enviados)
+    return dict(fila, datos_enviados=enviados)
+
+
+def leer_texto_emergencia(valor, maximo: int, obligatorio: bool, mensaje: str) -> str | None:
+    """Texto de la persona. Junta espacios de más. Vacío es null si no es obligatorio."""
+    if valor is None and not obligatorio:
+        return None
+    if not isinstance(valor, str):
+        raise ErrorAPI(422, mensaje)
+    limpio = " ".join(valor.split())
+    if not limpio:
+        if obligatorio:
+            raise ErrorAPI(422, mensaje)
+        return None
+    if len(limpio) > maximo:
+        raise ErrorAPI(422, mensaje)
+    return limpio
+
+
+@app.patch("/usuarios/{usuario_id}/emergencias/{emergencia_id}", response_model=EmergenciaRespuesta)
+def describir_emergencia(
+    usuario_id: str, emergencia_id: str, datos: dict = Body(...), token_id: str = Depends(usuario_actual)
+):
+    """Después de pedir ayuda, la persona cuenta qué pasó con su voz. El celular lo pasa a texto,
+    lo resume y la persona lo confirma. Aquí se guarda para que Cruz Roja lo vea en el panel.
+    Solo la cuenta que pidió la ayuda puede describirla, y se puede volver a describir."""
+    exigir_propio(token_id, usuario_id)
+    descripcion = leer_texto_emergencia(datos.get("descripcion"), 500, True, "La descripción no es válida")
+    transcripcion = leer_texto_emergencia(datos.get("transcripcion"), 2000, False, "La transcripción no es válida")
+    try:
+        with engine.begin() as conn:
+            cambiadas = conn.execute(
+                text("""
+                    UPDATE emergencia
+                    SET descripcion = :descripcion, transcripcion = :transcripcion, descrita_en = :descrita_en
+                    WHERE id = :id AND usuario_id = :usuario_id
+                """),
+                {
+                    "descripcion": descripcion,
+                    "transcripcion": transcripcion,
+                    "descrita_en": ahora().replace(microsecond=0),
+                    "id": emergencia_id,
+                    "usuario_id": usuario_id,
+                },
+            ).rowcount
+            if cambiadas == 0:
+                raise ErrorAPI(404, "No se encontró la emergencia")
+            fila = conn.execute(
+                text(f"SELECT {COLUMNAS_EMERGENCIA} FROM emergencia WHERE id = :id"),
+                {"id": emergencia_id},
+            ).mappings().one()
+    except ErrorAPI:
+        raise
+    except SQLAlchemyError:
+        logging.exception("No se pudo describir la emergencia")
+        raise ErrorAPI(503, "No se pudo guardar la descripción")
+    return emergencia_desde_fila(fila)
 
 
 @app.get("/usuarios/{usuario_id}/avisos", response_model=list[AvisoRespuesta])

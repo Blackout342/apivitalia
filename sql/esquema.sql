@@ -141,6 +141,10 @@ CREATE TABLE IF NOT EXISTS emergencia (
     origen VARCHAR(10) NULL,
     datos_enviados JSON NOT NULL,
     creado_en DATETIME NOT NULL,
+    -- Lo que la persona contó con su voz después de pedir ayuda, confirmado por ella.
+    descripcion VARCHAR(500) NULL,
+    transcripcion TEXT NULL,
+    descrita_en DATETIME NULL,
     PRIMARY KEY (id),
     KEY idx_emergencia_usuario (usuario_id, creado_en),
     CONSTRAINT fk_emergencia_usuario FOREIGN KEY (usuario_id) REFERENCES usuario (id) ON DELETE CASCADE

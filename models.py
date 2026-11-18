@@ -155,6 +155,11 @@ class EmergenciaRespuesta(BaseModel):
     origen: str | None = None
     datos_enviados: DatosEmergencia
     creado_en: datetime
+    # Lo que la persona contó con su voz después de pedir ayuda, resumido y confirmado por ella.
+    # null mientras no lo cuente. transcripcion es lo que dijo tal cual, por si el resumen se queda corto
+    descripcion: str | None = None
+    transcripcion: str | None = None
+    descrita_en: datetime | None = None
 
 
 class AvisoRespuesta(BaseModel):
