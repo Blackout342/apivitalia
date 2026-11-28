@@ -25,11 +25,9 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from models import (
     AnuncioRespuesta,
-    AvisoRespuesta,
     CitaRespuesta,
     ContactoRespuesta,
     EmergenciaRespuesta,
-    EnfermedadRespuesta,
     MedicinaRespuesta,
     SesionRespuesta,
     UsuarioRespuesta,
@@ -112,18 +110,6 @@ app.add_middleware(
     CORSMiddleware, allow_origins=CORS_ORIGENES, allow_methods=["GET"], allow_headers=["Authorization"]
 )
 TIPOS_SANGRE = {"A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"}
-
-# Ids que la app ya conoce. Se aseguran al arrancar, sin borrar el resto del catálogo.
-SEMILLA_ENFERMEDADES = (
-    ("diabetes", "Diabetes"),
-    ("hipertension", "Presión alta"),
-    ("cardiaca", "Enfermedad del corazón"),
-    ("respiratoria", "Asma o EPOC"),
-    ("renal", "Enfermedad de los riñones"),
-    ("epilepsia", "Epilepsia"),
-    ("demencia", "Alzheimer o demencia"),
-    ("cancer", "Cáncer"),
-)
 
 DATABASE_URL = (
     f"mysql+pymysql://{DB_USER}:{quote_plus(DB_PASSWORD)}"
@@ -515,6 +501,7 @@ def ficha(usuario_id: str) -> dict:
         logging.exception("No se pudo leer la ficha")
         raise ErrorAPI(503, "No se pudo completar la operación")
 
+
 def enviar_sms(telefono: str, mensaje: str) -> None:
     """El código no se devuelve en el JSON. No hay proveedor de SMS: queda en el log."""
     logging.warning("SMS para %s: %s", telefono, mensaje)
@@ -893,20 +880,6 @@ def reemplazar_enfermedades(usuario_id: str, datos: dict = Body(...), token_id: 
         logging.exception("No se pudieron guardar las enfermedades")
         raise ErrorAPI(503, "No se pudo completar la operación")
     return ficha(usuario_id)
-
-
-@app.get("/enfermedades", response_model=list[EnfermedadRespuesta])
-def listar_enfermedades():
-    """Catálogo público. Solo las que siguen activas."""
-    try:
-        with engine.connect() as conn:
-            filas = conn.execute(
-                text("SELECT id, titulo FROM enfermedad WHERE activa = 1 ORDER BY titulo")
-            ).mappings().all()
-    except SQLAlchemyError:
-        logging.exception("No se pudo leer el catálogo")
-        raise ErrorAPI(503, "No se pudo completar la operación")
-    return [{"id": fila["id"], "titulo": fila["titulo"]} for fila in filas]
 
 
 @app.put("/historiales/{historial_id}/antecedentes", response_model=UsuarioRespuesta)
@@ -1381,27 +1354,6 @@ def guardar_emergencia(usuario_id: str | None, datos: dict) -> dict:
         logging.exception("No se pudo guardar la emergencia")
         raise ErrorAPI(503, "No se pudo guardar la emergencia")
 
-    # El aviso no puede tumbar la emergencia: si la tabla aún no existe, Cruz Roja igual la tiene.
-    if usuario_id:
-        nombre = (enviados.get("nombre") or "").strip() or "Alguien"
-        try:
-            with engine.begin() as conn:
-                conn.execute(
-                    text("""
-                        INSERT INTO aviso (id, usuario_id, titulo, contenido, creado_en)
-                        VALUES (:id, :usuario_id, :titulo, :contenido, :creado_en)
-                    """),
-                    {
-                        "id": str(uuid.uuid4()),
-                        "usuario_id": usuario_id,
-                        "titulo": "Botón de SOS",
-                        "contenido": f"{nombre} pidió ayuda.",
-                        "creado_en": creado_en,
-                    },
-                )
-        except SQLAlchemyError:
-            logging.exception("No se pudo guardar el aviso de SOS")
-
     return {
         "id": emergencia_id,
         "usuario_id": usuario_id,
@@ -1521,28 +1473,6 @@ def describir_emergencia(
         logging.exception("No se pudo describir la emergencia")
         raise ErrorAPI(503, "No se pudo guardar la descripción")
     return emergencia_desde_fila(fila)
-
-
-@app.get("/usuarios/{usuario_id}/avisos", response_model=list[AvisoRespuesta])
-def listar_avisos(usuario_id: str, token_id: str = Depends(usuario_actual)):
-    """Los SOS de esta cuenta, el más nuevo primero. Cualquier celular con la sesión los lee."""
-    exigir_propio(token_id, usuario_id)
-    try:
-        with engine.connect() as conn:
-            filas = conn.execute(
-                text("""
-                    SELECT id, titulo, contenido, creado_en
-                    FROM aviso
-                    WHERE usuario_id = :usuario_id
-                    ORDER BY creado_en DESC, id
-                    LIMIT 30
-                """),
-                {"usuario_id": usuario_id},
-            ).mappings().all()
-    except SQLAlchemyError:
-        logging.exception("No se pudieron leer los avisos")
-        raise ErrorAPI(503, "No se pudo consultar la base de datos")
-    return [dict(fila) for fila in filas]
 
 
 @app.get("/anuncios", response_model=list[AnuncioRespuesta])

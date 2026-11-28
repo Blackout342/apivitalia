@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 
 class ContactoRespuesta(BaseModel):
@@ -23,8 +23,8 @@ class HistorialRespuesta(BaseModel):
     antecedentes: list[str]
 
 
-"""class UsuarioRespuesta(BaseModel):
-    Cuenta lista para rehidratar la app. Nunca incluye la contraseña ni su hash.
+class UsuarioRespuesta(BaseModel):
+    """Cuenta lista para rehidratar la app. Nunca incluye la contraseña ni su hash."""
 
     id: str
     telefono: str
@@ -35,57 +35,13 @@ class HistorialRespuesta(BaseModel):
     fecha_nacimiento: str | None = None
     activo: int
     historial: HistorialRespuesta
-    contactos: list[ContactoRespuesta]"""
+    contactos: list[ContactoRespuesta]
 
 
 class SesionRespuesta(BaseModel):
     # Token de 7 días y la misma ficha que GET /usuarios/{id}
     token: str
     usuario: UsuarioRespuesta
-
-
-class EnfermedadRespuesta(BaseModel):
-    # Fila activa del catálogo, el id es el de la app
-    id: str
-    titulo: str
-
-
-class UsuarioNuevo(BaseModel):
-    # Registro
-    telefono: str
-    correo: str | None = ""
-    contrasena: str
-    nombre: str
-    apellido_paterno: str
-    apellido_materno: str | None = None
-    fecha_nacimiento: str
-    tipo_sangre: str | None = None
-    alergias: str | None = ""
-    notas: str | None = ""
-    enfermedades: list[str] = Field(default_factory=list)
-    antecedentes: list[str] = Field(default_factory=list)
-    contacto: dict | None = None # null si todavia no anota a nadie
-
-
-class SesionNueva(BaseModel):
-    telefono: str
-    contrasena: str
-
-
-class RecuperacionNueva(BaseModel):
-    telefono: str
-
-
-class RestablecerContrasena(BaseModel):
-    telefono: str
-    codigo: str
-    contrasena_nueva: str
-
-
-class ContactoNuevo(BaseModel):
-    nombre: str
-    telefono: str
-    parentesco: str | None = ""
 
 
 class RecetaInfo(BaseModel):
@@ -139,7 +95,7 @@ class DatosEmergencia(BaseModel):
     alergias: str
     tipo_sangre: str | None
     contacto: str | None # su primer contacto
-    
+
     # El resto del historial para que Cruz Roja lo despliegue en el panel
     fecha_nacimiento: str | None = None
     enfermedades: list[str] | None = None
@@ -163,14 +119,6 @@ class EmergenciaRespuesta(BaseModel):
     descripcion: str | None = None
     transcripcion: str | None = None # lo que dijo tal cual
     descrita_en: datetime | None = None
-
-
-class AvisoRespuesta(BaseModel):
-    # Avisos, lo ven todos los celulares que entraron con esa cuenta
-    id: str
-    titulo: str
-    contenido: str
-    creado_en: datetime
 
 
 class AnuncioRespuesta(BaseModel):

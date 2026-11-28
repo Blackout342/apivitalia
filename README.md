@@ -25,10 +25,10 @@ Necesita Python 3.10 o más nuevo. Con [uv](https://docs.astral.sh/uv/) se baja 
    DB_PASSWORD=
    JWT_SECRETO=
    CRUZ_ROJA_CLAVE=
-   VITALIA_PREPARAR_ESQUEMA=0
+   CORS_ORIGENES=
    ```
 
-   La base es MySQL y la conexión usa SSL. Para `JWT_SECRETO` sirve cualquier texto largo, por ejemplo el que da `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`. Si falta algún dato, la API no arranca y dice cuál (`Falta DB_HOST.`). Con `VITALIA_PREPARAR_ESQUEMA=0` el arranque no crea/altera tablas ni actualiza catálogos: usa el esquema existente. Si se omite la variable, conserva la preparación automática anterior; úsala solo cuando corresponda administrar ese esquema.
+   La base es MySQL y la conexión usa SSL. Para `JWT_SECRETO` sirve cualquier texto largo, por ejemplo el que da `python3 -c "import secrets; print(secrets.token_urlsafe(48))"`. Si falta algún dato, la API no arranca y dice cuál (`Falta DB_HOST.`). La API nunca crea ni altera tablas.
 
 3. Arranca la API:
 
@@ -64,7 +64,7 @@ Público. Body: `{ "telefono", "contrasena" }`. Solo entra una cuenta activa cuy
 
 ### `POST /usuarios/recuperar`
 
-Público. Body: `{ "telefono" }`. Si la cuenta existe y está activa, invalida los códigos anteriores, crea uno de 6 dígitos que vence en 10 minutos y lo manda por SMS. No viene en la respuesta.
+Público. Body: `{ "telefono" }`. Si la cuenta existe y está activa, invalida los códigos anteriores, crea uno de 6 dígitos que vence en 10 minutos. Todavía no hay proveedor de SMS: el código solo queda en el log del servidor. No viene en la respuesta.
 
 - 204: sin cuerpo
 - 404: `Ese número no tiene cuenta`
@@ -98,10 +98,6 @@ Con token. Body: `tipo_sangre`, `alergias`, `notas`. `tipo_sangre` null guarda �
 Con token. Body: `{ "enfermedades": ["diabetes", "renal"] }`. Borra las anteriores e inserta esta lista. Una lista vacía deja al usuario sin enfermedades. 200 con la ficha completa.
 
 - 422: algún id no está en el catálogo activo
-
-### `GET /enfermedades`
-
-Público. Devuelve `[{ "id", "titulo" }]` de las enfermedades con `activa = 1`.
 
 ### `PUT /historiales/{historial_id}/antecedentes`
 
@@ -176,17 +172,9 @@ Ejemplo: `/usuarios/{usuario_id}/citas?desde=2026-10-22T00:00:00-06:00&hasta=202
 
 **Antes de desplegar, confirmar con quien administra la base que los valores existentes de `cita.fecha_hora` ya usan hora de pared de Monterrey**, y que `medicina.cita_id` tiene `ON DELETE SET NULL`. Esta implementación asume el esquema de cita acordado y esa FK existente; no crea/altera esas tablas, no migra ni convierte datos existentes y no se verificó contra la base compartida. DELETE borra solo la cita: la FK anula su referencia y conserva las medicinas. No se modifican las rutas ni el esquema de medicinas.
 
-#### Pruebas Aisladas
+#### Dependencias
 
-```bash
-python3 -m venv /tmp/vitalia-citas-venv
-/tmp/vitalia-citas-venv/bin/python -m pip install -r requirements-dev.txt
-/tmp/vitalia-citas-venv/bin/python -m unittest discover -s tests -v
-```
-
-No arrancan el servidor. Importan `views` con `VITALIA_PREPARAR_ESQUEMA=0`, credenciales ficticias y sin leer `.env`. No conectan MySQL. Usan unittest, TestClient, JWT reales con secreto ficticio y SQLite en memoria con foreign keys activas. Durante la prueba el engine y el reloj de `views` apuntan a esa base y a un reloj fijo. Hay protecciones explícitas contra lectura de `.env` y contra conexiones durante la importación, incluidas pruebas en un intérprete nuevo.
-
-Dependencias: no se agrega ninguna librería de producción; `zoneinfo` está en Python 3.10+. El sistema debe tener la base IANA que incluya `America/Monterrey`; en sistemas sin ella instalar `tzdata`. Para pruebas, `requirements-dev.txt` incluye las dependencias actuales y agrega `httpx` para TestClient; unittest y SQLite vienen con Python. SQLite verifica comportamiento y FK; no sustituye una prueba de despliegue sobre un MySQL desechable con el esquema real.
+`zoneinfo` está en Python 3.10+. El sistema debe tener la base IANA que incluya `America/Monterrey`; por eso `requirements.txt` incluye `tzdata`.
 
 ### `GET /usuarios/{id}/medicinas`
 
@@ -221,6 +209,14 @@ Sin token. Lo manda el reloj cuando no está ligado al celular, así el aviso sa
 
 - 422: `La latitud no es válida`, `La longitud no es válida` o `El número llamado no es válido`
 
+### `PATCH /usuarios/{id}/emergencias/{emergencia_id}`
+
+Con token. "Cuéntanos qué pasó": después de pedir ayuda, la persona cuenta lo que pasó, el celular lo resume y ella lo confirma. Body: `{ "descripcion", "transcripcion" }`. `descripcion` es obligatoria, máximo 500 caracteres; `transcripcion` es opcional, máximo 2000. Se puede volver a describir. 200 con la emergencia, ahora con `descripcion`, `transcripcion` y `descrita_en`.
+
+- 403: el token es de otra cuenta
+- 404: `No se encontró la emergencia` (no existe o es de otra cuenta)
+- 422: `La descripción no es válida` o `La transcripción no es válida`
+
 ### `GET /emergencias`
 
 Para el panel de Cruz Roja. Pide `Authorization: Bearer <clave>` con la clave `CRUZ_ROJA_CLAVE` del `.env`, no un token de usuario. Si la variable falta, nadie entra. Devuelve todas las emergencias, la más nueva primero, cada una con la misma forma que `POST /emergencias`. `creado_en` va en UTC.
@@ -228,6 +224,10 @@ Para el panel de Cruz Roja. Pide `Authorization: Bearer <clave>` con la clave `C
 El navegador solo deja leerla desde los orígenes de `CORS_ORIGENES`, separados por coma. Si falta, valen `http://localhost:5500` y `http://127.0.0.1:5500`.
 
 - 401: `Falta la clave` o `La clave no es válida`
+
+### `GET /anuncios`
+
+Público. Noticias del tablero de la app, iguales para todas las cuentas. Devuelve hasta 50 `{ "id", "titulo", "contenido", "publicado_en" }`, la más nueva primero. Las de un día futuro no salen hasta ese día en Monterrey; `publicado_en` es la medianoche de ese día con el offset de Monterrey.
 
 
 
