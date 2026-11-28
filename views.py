@@ -38,8 +38,6 @@ app = FastAPI(title="Vitalia")
 
 
 class ErrorAPI(Exception):
-    """Error de negocio. El cliente siempre recibe {"error": "..."}."""
-
     def __init__(self, codigo: int, mensaje: str):
         self.codigo = codigo
         self.mensaje = mensaje
@@ -244,7 +242,6 @@ def leer_contrasena(valor) -> str:
 
 
 def leer_sangre(valor) -> str | None:
-    """null, vacío o «No sé» se guardan NULL."""
     if valor is None or valor == "" or valor == "No sé":
         return None
     if not isinstance(valor, str) or valor not in TIPOS_SANGRE:
@@ -253,7 +250,6 @@ def leer_sangre(valor) -> str | None:
 
 
 def leer_texto_libre(valor, mensaje: str) -> str | None:
-    """Alergias y notas. Vacío se guarda NULL y en la respuesta sale ""."""
     if valor is None or valor == "":
         return None
     if not isinstance(valor, str):
@@ -518,108 +514,6 @@ def ficha(usuario_id: str) -> dict:
     except SQLAlchemyError:
         logging.exception("No se pudo leer la ficha")
         raise ErrorAPI(503, "No se pudo completar la operación")
-
-
-def asegurar_esquema() -> None:
-    """Crea las tablas del código y de emergencias, y asegura el catálogo de enfermedades de la app."""
-    with engine.begin() as conn:
-        conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS codigo_recuperacion (
-                id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                usuario_id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                codigo CHAR(6) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                vence_en DATETIME NOT NULL,
-                usado TINYINT(1) NOT NULL DEFAULT 0,
-                PRIMARY KEY (id),
-                KEY idx_codigo_usuario (usuario_id, usado),
-                CONSTRAINT fk_codigo_usuario
-                    FOREIGN KEY (usuario_id) REFERENCES usuario (id) ON DELETE CASCADE
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-        """))
-        conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS emergencia (
-                id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                usuario_id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL,
-                latitud DECIMAL(9,6) NOT NULL,
-                longitud DECIMAL(9,6) NOT NULL,
-                telefono_llamado VARCHAR(15) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                datos_enviados JSON NOT NULL,
-                creado_en DATETIME NOT NULL,
-                PRIMARY KEY (id),
-                KEY idx_emergencia_usuario (usuario_id, creado_en),
-                CONSTRAINT fk_emergencia_usuario
-                    FOREIGN KEY (usuario_id) REFERENCES usuario (id) ON DELETE CASCADE
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-        """))
-        # Un SOS queda aquí para que cualquier celular con esta cuenta lo lea.
-        conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS aviso (
-                id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                usuario_id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                titulo VARCHAR(120) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                contenido VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                creado_en DATETIME NOT NULL,
-                PRIMARY KEY (id),
-                KEY idx_aviso_usuario (usuario_id, creado_en),
-                CONSTRAINT fk_aviso_usuario
-                    FOREIGN KEY (usuario_id) REFERENCES usuario (id) ON DELETE CASCADE
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-        """))
-        # Noticias del tablero, iguales para todos. Se escriben a mano en la base (sql/anuncios.sql).
-        conn.execute(text("""
-            CREATE TABLE IF NOT EXISTS anuncio (
-                id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                titulo VARCHAR(150) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                descripcion TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-                fecha DATE NOT NULL,
-                PRIMARY KEY (id),
-                KEY idx_anuncio_fecha (fecha)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
-        """))
-        # NULL cuando el reloj pidió ayuda sin cuenta. Las tablas que ya existían se abren aquí.
-        conn.execute(text("""
-            ALTER TABLE emergencia
-            MODIFY usuario_id CHAR(36) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL
-        """))
-        # De dónde se pidió la ayuda: "telefono" o "reloj". NULL en las que se guardaron antes de esta columna.
-        # MySQL no tiene ADD COLUMN IF NOT EXISTS, por eso primero se revisa si ya existe.
-        tiene_origen = conn.execute(text("""
-            SELECT COUNT(*) FROM information_schema.COLUMNS
-            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'emergencia' AND COLUMN_NAME = 'origen'
-        """)).scalar()
-        if not tiene_origen:
-            conn.execute(text("""
-                ALTER TABLE emergencia
-                ADD COLUMN origen VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL AFTER telefono_llamado
-            """))
-        # Lo que la persona cuenta con su voz después de pedir ayuda (PATCH .../emergencias/{id}).
-        # En el servidor se agregan con sql/descripcion_emergencia.sql
-        for columna, tipo in (
-            ("descripcion", "VARCHAR(500) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL"),
-            ("transcripcion", "TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NULL"),
-            ("descrita_en", "DATETIME NULL"),
-        ):
-            existe = conn.execute(text("""
-                SELECT COUNT(*) FROM information_schema.COLUMNS
-                WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'emergencia' AND COLUMN_NAME = :columna
-            """), {"columna": columna}).scalar()
-            if not existe:
-                conn.execute(text(f"ALTER TABLE emergencia ADD COLUMN {columna} {tipo}"))
-        # NULL significa «No sé». La columna ya podía serlo; se deja explícito.
-        conn.execute(text("""
-            ALTER TABLE historial_medico
-            MODIFY tipo_sangre ENUM('A+','A-','B+','B-','AB+','AB-','O+','O-') NULL
-        """))
-        for clave, titulo in SEMILLA_ENFERMEDADES:
-            conn.execute(
-                text("""
-                    INSERT INTO enfermedad (id, titulo, activa)
-                    VALUES (:id, :titulo, 1)
-                    ON DUPLICATE KEY UPDATE titulo = :titulo, activa = 1
-                """),
-                {"id": clave, "titulo": titulo},
-            )
-
 
 def enviar_sms(telefono: str, mensaje: str) -> None:
     """El código no se devuelve en el JSON. No hay proveedor de SMS: queda en el log."""
@@ -1938,8 +1832,3 @@ def borrar_cita(usuario_id: str, cita_id: str, token_id: str = Depends(usuario_a
             {"usuario_id": usuario_id, "id": cita_id},
         )
     return Response(status_code=204)
-
-
-# El arranque local puede usar el esquema existente sin ejecutar DDL ni semillas.
-if os.environ.get("VITALIA_PREPARAR_ESQUEMA", "1") == "1":
-    asegurar_esquema()

@@ -1,5 +1,4 @@
-"""Entrada para AWS Lambda. En la Mac se sigue corriendo con uvicorn views:app."""
-
+# para AWS
 from mangum import Mangum
 
 from views import app
