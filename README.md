@@ -190,7 +190,7 @@ Dependencias: no se agrega ninguna librería de producción; `zoneinfo` está en
 
 ### `GET /usuarios/{id}/medicinas`
 
-Con token. Lista las medicinas del usuario. Si una medicina es para varias enfermedades, los títulos van juntos en `enfermedades`. Si salió de una cita, `receta` trae el id, el doctor y la fecha. Si la anotó el usuario, `receta` es null.
+Con token. Lista las medicinas activas del usuario (`activa = 1`). Si una medicina es para varias enfermedades, los títulos van juntos en `enfermedades`. Si salió de una cita, `receta` trae el id, el doctor y la fecha. Si la anotó el usuario, `receta` es null.
 
 ### `POST /usuarios/{id}/medicinas`
 
@@ -198,6 +198,14 @@ Con token. Registra una medicina que el usuario anota por su cuenta. Body: `{ "i
 
 - 409: esa medicina ya está registrada
 - 404: no existe esa cuenta
+
+### `DELETE /usuarios/{id}/medicinas/{medicina_id}`
+
+Con token. Borrado lógico: la fila se queda con `activa = 0` (y `actualizado_en` con la hora del borrado) y deja de salir en la lista y en la ficha de las emergencias. Borrar otra vez la misma regresa 204, para que el celular pueda reintentar.
+
+- 204: quedó inactiva
+- 404: no existe esa medicina en esta cuenta
+- 422: el id no es un UUID
 
 ### `POST /usuarios/{id}/emergencias`
 

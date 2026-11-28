@@ -1175,7 +1175,7 @@ QUERY_MEDICINAS = text("""
     LEFT JOIN cita c ON c.id = m.cita_id
     LEFT JOIN enfermedad_medicina em ON em.medicina_id = m.id
     LEFT JOIN enfermedad e ON e.id = em.enfermedad_id
-    WHERE h.usuario_id = :usuario_id
+    WHERE h.usuario_id = :usuario_id AND m.activa = 1
     ORDER BY m.nombre, e.titulo
 """)
 
@@ -1307,6 +1307,41 @@ def registrar_medicina(usuario_id: str, datos: dict = Body(...), token_id: str =
     }
 
 
+@app.delete("/usuarios/{usuario_id}/medicinas/{medicina_id}", status_code=204)
+def borrar_medicina(usuario_id: str, medicina_id: str, token_id: str = Depends(usuario_actual)):
+    """Borrado lógico: la medicina queda con activa = 0 y deja de salir en la lista.
+    Borrar otra vez la misma no falla, para que el celular pueda reintentar sin errores."""
+    exigir_propio(token_id, usuario_id)
+    try:
+        medicina_id = str(uuid.UUID(medicina_id))
+    except ValueError:
+        raise ErrorAPI(422, "El id de la medicina no es válido")
+    try:
+        with engine.begin() as conn:
+            cuenta_existente(conn, usuario_id)
+            # Solo una medicina del historial de esta cuenta.
+            existe = conn.execute(
+                text("""
+                    SELECT 1 FROM medicina m
+                    JOIN historial_medico h ON h.id = m.historial_id
+                    WHERE m.id = :id AND h.usuario_id = :usuario_id
+                """),
+                {"id": medicina_id, "usuario_id": usuario_id},
+            ).scalar()
+            if existe is None:
+                raise ErrorAPI(404, "No existe esa medicina")
+            conn.execute(
+                text("UPDATE medicina SET activa = 0, actualizado_en = :momento WHERE id = :id"),
+                {"id": medicina_id, "momento": ahora()},
+            )
+    except ErrorAPI:
+        raise
+    except SQLAlchemyError:
+        logging.exception("No se pudo borrar la medicina")
+        raise ErrorAPI(503, "No se pudo borrar la medicina")
+    return Response(status_code=204)
+
+
 def leer_coordenada(valor, limite: int, mensaje: str) -> float:
     """Número entre -limite y limite. Un booleano no cuenta como número."""
     if isinstance(valor, bool) or not isinstance(valor, (int, float)):
@@ -1349,7 +1384,7 @@ def datos_para_emergencia(conn, usuario_id: str) -> dict:
             SELECT m.nombre, m.dosis
             FROM medicina m
             JOIN historial_medico h ON h.id = m.historial_id
-            WHERE h.usuario_id = :id
+            WHERE h.usuario_id = :id AND m.activa = 1
             ORDER BY m.nombre
         """),
         {"id": usuario_id},
