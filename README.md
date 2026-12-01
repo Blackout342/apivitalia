@@ -259,6 +259,14 @@ Se guarda en la tabla `mensaje_emergencia` que ya está en la base:
 
 Público. Noticias del tablero de la app, iguales para todas las cuentas. Devuelve hasta 50 `{ "id", "titulo", "contenido", "publicado_en" }`, la más nueva primero. Las de un día futuro no salen hasta ese día en Monterrey; `publicado_en` es la medianoche de ese día con el offset de Monterrey.
 
+### `POST /anuncios`
+
+Con la clave `CRUZ_ROJA_CLAVE`, para el botón Escribir anuncio del panel. Body: `{ "id", "titulo", "contenido" }`. Se publica con la fecha de hoy en Monterrey y sale en Avisos de la app para todas las cuentas. El `id` es un UUID que pone el panel. Si llega otra vez el mismo, regresa el que ya estaba y no lo publica dos veces. Si no viene, la API pone uno. `titulo` va en un renglón, máximo 150 caracteres. `contenido` conserva los saltos de línea, máximo 1000. 201 con el anuncio, en la misma forma que `GET /anuncios`.
+
+- 401: `Falta la clave` o `La clave no es válida`
+- 422: `Escribe un título`, `El título puede tener hasta 150 caracteres`, `Escribe el anuncio`, `El anuncio puede tener hasta 1000 caracteres` o `El id del anuncio no es válido`
+- 503: `No se pudo publicar el anuncio`
+
 
 
 easter egg 

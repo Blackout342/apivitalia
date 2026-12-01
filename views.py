@@ -1508,18 +1508,21 @@ def operacion_mensajes():
         raise ErrorAPI(503, "No se pudo completar la operación")
 
 
+def leer_id_cliente(valor, mensaje: str) -> str:
+    """El id que pone quien manda, para poder reintentar sin duplicar. Si no viene, se pone uno."""
+    if valor is None:
+        return str(uuid.uuid4())
+    try:
+        # el celular manda el UUID en mayúsculas, se guarda igual que los demás ids
+        return str(uuid.UUID(str(valor)))
+    except ValueError:
+        raise ErrorAPI(422, mensaje)
+
+
 def leer_mensaje_nuevo(datos: dict, clase_libre: bool) -> tuple[str, str, str]:
     """Saca id, clase y texto del body. El id lo pone quien manda para poder reintentar sin duplicar.
     Solo la app puede mandar audios ya pasados a texto, el panel siempre manda texto."""
-    id_mensaje = datos.get("id")
-    if id_mensaje is None:
-        id_mensaje = str(uuid.uuid4())
-    else:
-        try:
-            # el celular manda el UUID en mayúsculas, se guarda igual que los demás ids
-            id_mensaje = str(uuid.UUID(str(id_mensaje)))
-        except ValueError:
-            raise ErrorAPI(422, "El id del mensaje no es válido")
+    id_mensaje = leer_id_cliente(datos.get("id"), "El id del mensaje no es válido")
     clase = datos.get("clase", "texto") if clase_libre else "texto"
     if clase not in TIPO_DE_CLASE:
         raise ErrorAPI(422, "La clase del mensaje no es válida")
@@ -1656,12 +1659,30 @@ def mensaje_de_la_persona(
         return guardar_mensaje(conn, emergencia, usuario_id, id_mensaje, clase, texto)
 
 
+ZONA_ANUNCIOS = ZoneInfo("America/Monterrey")
+MAXIMO_TITULO_ANUNCIO = 150
+MAXIMO_ANUNCIO = 1000
+
+
+def hoy_en_monterrey() -> date:
+    return ahora().replace(tzinfo=timezone.utc).astimezone(ZONA_ANUNCIOS).date()
+
+
+def anuncio_desde_fila(fila) -> dict:
+    # La app espera un instante con zona: el día empieza a medianoche de Monterrey
+    return {
+        "id": fila["id"],
+        "titulo": fila["titulo"],
+        "contenido": fila["descripcion"],
+        "publicado_en": datetime.combine(fila["fecha"], datetime.min.time(), tzinfo=ZONA_ANUNCIOS),
+    }
+
+
 @app.get("/anuncios", response_model=list[AnuncioRespuesta])
 def listar_anuncios():
     """Noticias del tablero, la más nueva primero. Son públicas, no piden token.
     La tabla guarda solo el día (fecha). Las de un día futuro no salen hasta ese día en Monterrey."""
-    zona = ZoneInfo("America/Monterrey")
-    hoy = ahora().replace(tzinfo=timezone.utc).astimezone(zona).date()
+    hoy = hoy_en_monterrey()
     try:
         with engine.connect() as conn:
             filas = conn.execute(
@@ -1679,16 +1700,55 @@ def listar_anuncios():
     except SQLAlchemyError:
         logging.exception("No se pudieron leer los anuncios")
         raise ErrorAPI(503, "No se pudo consultar la base de datos")
-    # La app espera un instante con zona: el día empieza a medianoche de Monterrey
-    return [
-        {
-            "id": fila["id"],
-            "titulo": fila["titulo"],
-            "contenido": fila["descripcion"],
-            "publicado_en": datetime.combine(fila["fecha"], datetime.min.time(), tzinfo=zona),
-        }
-        for fila in filas
-    ]
+    return [anuncio_desde_fila(fila) for fila in filas]
+
+
+@app.post(
+    "/anuncios",
+    response_model=AnuncioRespuesta,
+    status_code=201,
+    dependencies=[Depends(clave_cruz_roja)],
+)
+def publicar_anuncio(datos: dict = Body(...)):
+    """Cruz Roja escribe un aviso desde el panel. Sale hoy en Avisos de la app, igual para todas las cuentas.
+    Si llega otra vez el mismo id regresa el que ya estaba, así un reintento no lo publica dos veces."""
+    id_anuncio = leer_id_cliente(datos.get("id"), "El id del anuncio no es válido")
+    titulo = datos.get("titulo")
+    if not isinstance(titulo, str) or not titulo.strip():
+        raise ErrorAPI(422, "Escribe un título")
+    # el título va en un renglón
+    titulo = " ".join(titulo.split())
+    if len(titulo) > MAXIMO_TITULO_ANUNCIO:
+        raise ErrorAPI(422, f"El título puede tener hasta {MAXIMO_TITULO_ANUNCIO} caracteres")
+    contenido = datos.get("contenido")
+    if not isinstance(contenido, str) or not contenido.strip():
+        raise ErrorAPI(422, "Escribe el anuncio")
+    # el texto sí respeta los saltos de línea
+    contenido = contenido.strip()
+    if len(contenido) > MAXIMO_ANUNCIO:
+        raise ErrorAPI(422, f"El anuncio puede tener hasta {MAXIMO_ANUNCIO} caracteres")
+
+    leer = (
+        text("SELECT id, titulo, descripcion, fecha FROM anuncio WHERE id = :id")
+        .columns(fecha=Date())
+    )
+    try:
+        with engine.begin() as conn:
+            previo = conn.execute(leer, {"id": id_anuncio}).mappings().first()
+            if previo is not None:
+                return anuncio_desde_fila(previo)
+            nuevo = {"id": id_anuncio, "titulo": titulo, "descripcion": contenido, "fecha": hoy_en_monterrey()}
+            conn.execute(
+                text("""
+                    INSERT INTO anuncio (id, titulo, descripcion, fecha)
+                    VALUES (:id, :titulo, :descripcion, :fecha)
+                """).bindparams(bindparam("fecha", type_=Date())),
+                nuevo,
+            )
+    except SQLAlchemyError:
+        logging.exception("No se pudo publicar el anuncio")
+        raise ErrorAPI(503, "No se pudo publicar el anuncio")
+    return anuncio_desde_fila(nuevo)
 
 
 # Citas. Usan el mismo token y la misma base que el resto de los endpoints.
