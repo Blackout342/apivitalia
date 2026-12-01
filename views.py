@@ -25,6 +25,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from models import (
     AnuncioRespuesta,
+    ChatRespuesta,
     CitaRespuesta,
     ContactoRespuesta,
     EmergenciaRespuesta,
@@ -108,11 +109,11 @@ CORS_ORIGENES = [
     for origen in os.environ.get("CORS_ORIGENES", "http://localhost:5500,http://127.0.0.1:5500").split(",")
     if origen.strip()
 ]
-# POST y Content-Type son para que el panel conteste en el chat de una emergencia
+# El panel manda mensajes y anuncios (POST), cierra emergencias (PATCH) y borra anuncios (DELETE)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGENES,
-    allow_methods=["GET", "POST"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
     allow_headers=["Authorization", "Content-Type"],
 )
 TIPOS_SANGRE = {"A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"}
@@ -1389,11 +1390,11 @@ def listar_emergencias():
     try:
         filas = leer_emergencias(COLUMNAS_EMERGENCIA)
     except SQLAlchemyError:
-        # Si la base todavía no tiene las columnas de sql/descripcion_emergencia.sql, el panel sigue
-        # funcionando con las de antes, solo sin "Qué pasó"
+        # Si a la base le faltan las columnas nuevas (descripción, estado o la tabla de mensajes), el panel
+        # sigue funcionando con las de antes, solo sin "Qué pasó", sin estado y sin mensajes nuevos
         try:
             filas = leer_emergencias(COLUMNAS_EMERGENCIA_BASE)
-            logging.warning("La tabla emergencia no tiene las columnas de descripción. Corre sql/descripcion_emergencia.sql")
+            logging.exception("Faltan columnas en emergencia o la tabla mensaje_emergencia. Se leen las básicas")
         except SQLAlchemyError:
             logging.exception("No se pudieron leer las emergencias")
             raise ErrorAPI(503, "No se pudo consultar la base de datos")
@@ -1413,8 +1414,50 @@ def leer_emergencias(columnas: str):
 COLUMNAS_EMERGENCIA_BASE = "id, usuario_id, latitud, longitud, telefono_llamado, origen, datos_enviados, creado_en"
 
 
+# mensajes_sin_leer cuenta lo que escribió la persona y nadie del panel ha abierto todavía
 COLUMNAS_EMERGENCIA = """id, usuario_id, latitud, longitud, telefono_llamado, origen, datos_enviados, creado_en,
-                descripcion, transcripcion, descrita_en"""
+                descripcion, transcripcion, descrita_en, estado, cerrada_en,
+                (SELECT COUNT(*) FROM mensaje_emergencia m
+                 WHERE m.emergencia_id = emergencia.id AND m.remitente_tipo = 'usuario'
+                   AND m.leido_en IS NULL AND m.tipo IN ('texto', 'audio')) AS mensajes_sin_leer"""
+
+ESTADOS_EMERGENCIA = {"abierta", "asignada", "en_camino", "atendida", "cerrada"}
+
+
+@app.patch(
+    "/emergencias/{emergencia_id}",
+    response_model=EmergenciaRespuesta,
+    dependencies=[Depends(clave_cruz_roja)],
+)
+def cambiar_estado_emergencia(emergencia_id: str, datos: dict = Body(...)):
+    """Cruz Roja cierra o vuelve a abrir una emergencia desde el panel. Body: { "estado" }.
+    Al cerrarla se guarda cerrada_en, la app de la persona lo ve en su chat y el chat ya no acepta mensajes."""
+    estado = datos.get("estado")
+    if estado not in ESTADOS_EMERGENCIA:
+        raise ErrorAPI(422, "El estado no es válido")
+    try:
+        with engine.begin() as conn:
+            cambiadas = conn.execute(
+                text("""
+                    UPDATE emergencia
+                    SET estado = :estado,
+                        cerrada_en = CASE WHEN :estado = 'cerrada' THEN COALESCE(cerrada_en, :ahora) ELSE NULL END
+                    WHERE id = :id
+                """),
+                {"estado": estado, "ahora": ahora().replace(microsecond=0), "id": emergencia_id},
+            ).rowcount
+            if cambiadas == 0:
+                raise ErrorAPI(404, "No se encontró la emergencia")
+            fila = conn.execute(
+                text(f"SELECT {COLUMNAS_EMERGENCIA} FROM emergencia WHERE id = :id"),
+                {"id": emergencia_id},
+            ).mappings().one()
+    except ErrorAPI:
+        raise
+    except SQLAlchemyError:
+        logging.exception("No se pudo cambiar el estado de la emergencia")
+        raise ErrorAPI(503, "No se pudo cambiar el estado")
+    return emergencia_desde_fila(fila)
 
 
 def emergencia_desde_fila(fila) -> dict:
@@ -1482,14 +1525,15 @@ def describir_emergencia(
 
 
 # Chat de la emergencia. La persona escribe desde la app y Cruz Roja contesta desde el panel.
-# Usa la tabla mensaje_emergencia que ya está en la base. Quien escribe va en remitente_id: la cuenta
-# de la persona, o null cuando contesta el panel, que entra con una sola clave para todos.
+# Usa la tabla mensaje_emergencia que ya está en la base. Quien escribe va en remitente_tipo: usuario
+# cuando es la persona (con su cuenta en remitente_usuario_id) y personal cuando contesta el panel.
+# El panel entra con una sola clave para todos, así que remitente_personal_id se queda en null.
 # La columna tipo dice audio donde la API dice voz, y el texto va en contenido.
 
 TIPO_DE_CLASE = {"texto": "texto", "voz": "audio"}
 CLASE_DE_TIPO = {tipo: clase for clase, tipo in TIPO_DE_CLASE.items()}
 MAXIMO_MENSAJE = 1000
-COLUMNAS_MENSAJE = "id, emergencia_id, remitente_id, tipo, contenido, creado_en"
+COLUMNAS_MENSAJE = "id, emergencia_id, remitente_tipo, remitente_usuario_id, tipo, contenido, creado_en"
 
 
 @contextmanager
@@ -1539,7 +1583,7 @@ def leer_mensaje_nuevo(datos: dict, clase_libre: bool) -> tuple[str, str, str]:
 def emergencia_del_chat(conn, emergencia_id: str, usuario_id: str | None = None):
     """La emergencia del chat. Con usuario_id, solo si la pidió esa cuenta."""
     fila = conn.execute(
-        text("SELECT id, usuario_id FROM emergencia WHERE id = :id"),
+        text("SELECT id, usuario_id, estado FROM emergencia WHERE id = :id"),
         {"id": emergencia_id},
     ).mappings().first()
     if fila is None or (usuario_id is not None and fila["usuario_id"] != usuario_id):
@@ -1547,17 +1591,36 @@ def emergencia_del_chat(conn, emergencia_id: str, usuario_id: str | None = None)
     return fila
 
 
-def mensaje_desde_fila(fila, dueno_id: str | None) -> dict:
-    """Pasa la fila a la forma de la API. Lo que mandó la cuenta dueña de la emergencia es de la persona,
-    todo lo demás es de Cruz Roja. La base guarda milisegundos para que el orden no se revuelva,
-    pero creado_en sale al segundo como las demás fechas de la API."""
+def exigir_abierta(emergencia) -> None:
+    """Una emergencia cerrada ya no recibe mensajes de nadie."""
+    if emergencia["estado"] == "cerrada":
+        raise ErrorAPI(409, "La emergencia ya se cerró")
+
+
+def marcar_leidos(conn, emergencia, de_la_persona: bool) -> None:
+    """Quien abre el chat lee lo que le mandó el otro lado. El panel lee lo de la persona y la app lo de Cruz Roja."""
+    quien = "remitente_tipo = 'usuario'" if de_la_persona else "remitente_tipo <> 'usuario'"
+    conn.execute(
+        text(f"""
+            UPDATE mensaje_emergencia
+            SET leido_en = :ahora
+            WHERE emergencia_id = :id AND leido_en IS NULL AND {quien}
+        """),
+        {"ahora": ahora(), "id": emergencia["id"]},
+    )
+
+
+def mensaje_desde_fila(fila) -> dict:
+    """Pasa la fila a la forma de la API. Lo que escribió la persona es suyo, lo del personal y del sistema
+    es de Cruz Roja. La base guarda milisegundos para que el orden no se revuelva,
+    pero creado_en sale al segundo y con zona UTC, así el celular lo lee como ISO 8601."""
     return {
         "id": fila["id"],
         "emergencia_id": fila["emergencia_id"],
-        "autor": "persona" if dueno_id and fila["remitente_id"] == dueno_id else "cruz_roja",
+        "autor": "persona" if fila["remitente_tipo"] == "usuario" else "cruz_roja",
         "clase": CLASE_DE_TIPO[fila["tipo"]],
         "texto": fila["contenido"] or "",
-        "creado_en": fila["creado_en"].replace(microsecond=0),
+        "creado_en": fila["creado_en"].replace(microsecond=0, tzinfo=timezone.utc),
     }
 
 
@@ -1572,11 +1635,13 @@ def mensajes_de(conn, emergencia) -> list[dict]:
         """),
         {"id": emergencia["id"]},
     ).mappings().all()
-    return [mensaje_desde_fila(fila, emergencia["usuario_id"]) for fila in filas]
+    return [mensaje_desde_fila(fila) for fila in filas]
 
 
-def guardar_mensaje(conn, emergencia, remitente_id: str | None, id_mensaje: str, clase: str, texto: str) -> dict:
-    """Si ese id ya está guardado en la misma emergencia regresa el que ya estaba, así un reintento no duplica."""
+def guardar_mensaje(conn, emergencia, usuario_id: str | None, id_mensaje: str, clase: str, texto: str) -> dict:
+    """Con usuario_id lo manda la persona, sin él lo manda el panel.
+    Si ese id ya está guardado en la misma emergencia regresa el que ya estaba, así un reintento no duplica."""
+    remitente_tipo = "usuario" if usuario_id else "personal"
     previo = conn.execute(
         text(f"SELECT {COLUMNAS_MENSAJE} FROM mensaje_emergencia WHERE id = :id"),
         {"id": id_mensaje},
@@ -1584,15 +1649,17 @@ def guardar_mensaje(conn, emergencia, remitente_id: str | None, id_mensaje: str,
     if previo is not None:
         if (
             previo["emergencia_id"] != emergencia["id"]
-            or previo["remitente_id"] != remitente_id
+            or previo["remitente_tipo"] != remitente_tipo
+            or previo["remitente_usuario_id"] != usuario_id
             or previo["tipo"] not in CLASE_DE_TIPO
         ):
             raise ErrorAPI(409, "Ese id de mensaje ya se usó")
-        return mensaje_desde_fila(previo, emergencia["usuario_id"])
+        return mensaje_desde_fila(previo)
     nuevo = {
         "id": id_mensaje,
         "emergencia_id": emergencia["id"],
-        "remitente_id": remitente_id,
+        "remitente_tipo": remitente_tipo,
+        "remitente_usuario_id": usuario_id,
         "tipo": TIPO_DE_CLASE[clase],
         "contenido": texto,
         "creado_en": ahora(),
@@ -1600,11 +1667,11 @@ def guardar_mensaje(conn, emergencia, remitente_id: str | None, id_mensaje: str,
     conn.execute(
         text(f"""
             INSERT INTO mensaje_emergencia ({COLUMNAS_MENSAJE})
-            VALUES (:id, :emergencia_id, :remitente_id, :tipo, :contenido, :creado_en)
+            VALUES (:id, :emergencia_id, :remitente_tipo, :remitente_usuario_id, :tipo, :contenido, :creado_en)
         """),
         nuevo,
     )
-    return mensaje_desde_fila(nuevo, emergencia["usuario_id"])
+    return mensaje_desde_fila(nuevo)
 
 
 @app.get(
@@ -1613,9 +1680,12 @@ def guardar_mensaje(conn, emergencia, remitente_id: str | None, id_mensaje: str,
     dependencies=[Depends(clave_cruz_roja)],
 )
 def mensajes_para_cruz_roja(emergencia_id: str):
-    """El chat de una emergencia para el panel, del más viejo al más nuevo."""
+    """El chat de una emergencia para el panel, del más viejo al más nuevo.
+    Lo que escribió la persona queda leído, así deja de contar en mensajes_sin_leer de GET /emergencias."""
     with operacion_mensajes() as conn:
-        return mensajes_de(conn, emergencia_del_chat(conn, emergencia_id))
+        emergencia = emergencia_del_chat(conn, emergencia_id)
+        marcar_leidos(conn, emergencia, de_la_persona=True)
+        return mensajes_de(conn, emergencia)
 
 
 @app.post(
@@ -1632,15 +1702,19 @@ def mensaje_de_cruz_roja(emergencia_id: str, datos: dict = Body(...)):
         # sin cuenta la app no tiene el id de su emergencia, así que nunca vería la respuesta
         if emergencia["usuario_id"] is None:
             raise ErrorAPI(409, "Esta emergencia se mandó sin cuenta, su app no puede recibir mensajes")
+        exigir_abierta(emergencia)
         return guardar_mensaje(conn, emergencia, None, id_mensaje, clase, texto)
 
 
-@app.get("/usuarios/{usuario_id}/emergencias/{emergencia_id}/mensajes", response_model=list[MensajeRespuesta])
+@app.get("/usuarios/{usuario_id}/emergencias/{emergencia_id}/mensajes", response_model=ChatRespuesta)
 def mensajes_para_la_persona(usuario_id: str, emergencia_id: str, token_id: str = Depends(usuario_actual)):
-    """El chat de la emergencia para la app, incluidas las respuestas de Cruz Roja."""
+    """El chat de la emergencia para la app, incluidas las respuestas de Cruz Roja, y el estado de la emergencia.
+    Con estado cerrada la app termina el chat. Lo de Cruz Roja queda leído."""
     exigir_propio(token_id, usuario_id)
     with operacion_mensajes() as conn:
-        return mensajes_de(conn, emergencia_del_chat(conn, emergencia_id, usuario_id))
+        emergencia = emergencia_del_chat(conn, emergencia_id, usuario_id)
+        marcar_leidos(conn, emergencia, de_la_persona=False)
+        return {"estado": emergencia["estado"] or "abierta", "mensajes": mensajes_de(conn, emergencia)}
 
 
 @app.post(
@@ -1656,6 +1730,7 @@ def mensaje_de_la_persona(
     id_mensaje, clase, texto = leer_mensaje_nuevo(datos, clase_libre=True)
     with operacion_mensajes() as conn:
         emergencia = emergencia_del_chat(conn, emergencia_id, usuario_id)
+        exigir_abierta(emergencia)
         return guardar_mensaje(conn, emergencia, usuario_id, id_mensaje, clase, texto)
 
 
@@ -1749,6 +1824,19 @@ def publicar_anuncio(datos: dict = Body(...)):
         logging.exception("No se pudo publicar el anuncio")
         raise ErrorAPI(503, "No se pudo publicar el anuncio")
     return anuncio_desde_fila(nuevo)
+
+
+@app.delete("/anuncios/{anuncio_id}", status_code=204, dependencies=[Depends(clave_cruz_roja)])
+def borrar_anuncio(anuncio_id: str):
+    """Cruz Roja quita un anuncio desde el panel y deja de salir en Avisos de la app.
+    Borrar otra vez el mismo no falla, para que el panel pueda reintentar."""
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("DELETE FROM anuncio WHERE id = :id"), {"id": anuncio_id})
+    except SQLAlchemyError:
+        logging.exception("No se pudo borrar el anuncio")
+        raise ErrorAPI(503, "No se pudo borrar el anuncio")
+    return Response(status_code=204)
 
 
 # Citas. Usan el mismo token y la misma base que el resto de los endpoints.

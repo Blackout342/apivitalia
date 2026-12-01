@@ -219,11 +219,18 @@ Con token. "Cuéntanos qué pasó": después de pedir ayuda, la persona cuenta l
 
 ### `GET /emergencias`
 
-Para el panel de Cruz Roja. Pide `Authorization: Bearer <clave>` con la clave `CRUZ_ROJA_CLAVE` del `.env`, no un token de usuario. Si la variable falta, nadie entra. Devuelve todas las emergencias, la más nueva primero, cada una con la misma forma que `POST /emergencias`. `creado_en` va en UTC.
+Para el panel de Cruz Roja. Pide `Authorization: Bearer <clave>` con la clave `CRUZ_ROJA_CLAVE` del `.env`, no un token de usuario. Si la variable falta, nadie entra. Devuelve todas las emergencias, la más nueva primero, cada una con la misma forma que `POST /emergencias` más `estado` (`abierta`, `asignada`, `en_camino`, `atendida` o `cerrada`), `cerrada_en` y `mensajes_sin_leer`, que cuenta lo que la persona escribió en el chat y nadie del panel ha abierto. `creado_en` va en UTC.
 
-El navegador solo deja leerla desde los orígenes de `CORS_ORIGENES`, separados por coma. Si falta, valen `http://localhost:5500` y `http://127.0.0.1:5500`.
+El navegador solo deja usar la API desde los orígenes de `CORS_ORIGENES`, separados por coma. Si falta, valen `http://localhost:5500` y `http://127.0.0.1:5500`. Desde ahí se permiten GET, POST, PATCH y DELETE.
 
 - 401: `Falta la clave` o `La clave no es válida`
+
+### `PATCH /emergencias/{emergencia_id}`
+
+Con la clave `CRUZ_ROJA_CLAVE`, para el botón Cerrar del panel. Body: `{ "estado" }` con uno de los cinco estados. Con `cerrada` se guarda `cerrada_en` (cerrarla otra vez no lo cambia), con cualquier otro se borra. La persona no cierra su emergencia: la app lo ve en su chat y lo termina. 200 con la emergencia.
+
+- 404: `No se encontró la emergencia`
+- 422: `El estado no es válido`
 
 ### Chat de la emergencia
 
@@ -231,20 +238,22 @@ La persona y Cruz Roja se escriben mientras llega la ayuda. Cada mensaje es `{ "
 
 Al mandar, el body lleva `{ "id", "texto" }` y la app también `clase`. El `id` es un UUID que pone quien manda. Si llega otra vez el mismo, la API regresa el que ya tenía y no lo duplica, así se puede reintentar sin miedo. Si no viene, la API pone uno. `texto` es obligatorio, máximo 1000 caracteres, y conserva los saltos de línea.
 
-Solo hay chat en las emergencias con cuenta, porque sin cuenta la app no sabe el id de su emergencia.
+Solo hay chat en las emergencias con cuenta, porque sin cuenta la app no sabe el id de su emergencia. Cuando Cruz Roja la cierra ya nadie puede escribir.
+
+Leer el chat marca como leído lo que mandó el otro lado: el panel lee lo de la persona y la app lo de Cruz Roja.
 
 #### `GET /usuarios/{id}/emergencias/{emergencia_id}/mensajes` y `POST` a la misma ruta
 
-Con token, para la app. Solo la cuenta que pidió la ayuda. El POST responde 201 con el mensaje, que se guarda con `autor: persona`.
+Con token, para la app. Solo la cuenta que pidió la ayuda. El GET regresa `{ "estado", "mensajes" }`: con `estado` `cerrada` la app termina el chat. El POST responde 201 con el mensaje, que se guarda con `autor: persona`.
 
 #### `GET /emergencias/{emergencia_id}/mensajes` y `POST` a la misma ruta
 
-Con la clave `CRUZ_ROJA_CLAVE`, para el panel. El POST responde 201 con el mensaje, que se guarda con `autor: cruz_roja` y `clase: texto`.
+Con la clave `CRUZ_ROJA_CLAVE`, para el panel. El GET regresa la lista de mensajes. El POST responde 201 con el mensaje, que se guarda con `autor: cruz_roja` y `clase: texto`.
 
 - 401: falta la clave o el token, o no es válido
 - 403: el token es de otra cuenta
 - 404: `No se encontró la emergencia`
-- 409: `Esta emergencia se mandó sin cuenta, su app no puede recibir mensajes`, o `Ese id de mensaje ya se usó` en otra emergencia
+- 409: `Esta emergencia se mandó sin cuenta, su app no puede recibir mensajes`, `La emergencia ya se cerró`, o `Ese id de mensaje ya se usó` en otra emergencia
 - 422: `Escribe un mensaje`, `El mensaje puede tener hasta 1000 caracteres`, `El id del mensaje no es válido` o `La clase del mensaje no es válida`
 - 503: la base falló
 
@@ -252,8 +261,9 @@ Se guarda en la tabla `mensaje_emergencia` que ya está en la base:
 
 - `contenido` es el `texto`
 - `tipo` es `texto` o `audio`, que la API regresa como `clase` `texto` o `voz`. Los de `imagen` y `ubicacion` no salen todavía porque ni la app ni el panel los mandan
-- `remitente_id` es el id de la cuenta cuando escribe la persona y null cuando contesta el panel, porque el panel entra con una sola clave. `autor` sale de ahí: lo de la cuenta dueña de la emergencia es `persona` y todo lo demás `cruz_roja`
-- `adjunto_url`, `latitud`, `longitud`, `entregado_en` y `leido_en` se quedan en null
+- `remitente_tipo` es `usuario` cuando escribe la persona, con su cuenta en `remitente_usuario_id`, y `personal` cuando contesta el panel. El panel entra con una sola clave, así que `remitente_personal_id` se queda en null. `autor` sale de ahí: `usuario` es `persona`, y `personal` o `sistema` son `cruz_roja`
+- `leido_en` se llena cuando el otro lado abre el chat
+- `adjunto_url`, `latitud`, `longitud` y `entregado_en` se quedan en null
 
 ### `GET /anuncios`
 
@@ -265,6 +275,10 @@ Con la clave `CRUZ_ROJA_CLAVE`, para el botón Escribir anuncio del panel. Body:
 
 - 401: `Falta la clave` o `La clave no es válida`
 - 422: `Escribe un título`, `El título puede tener hasta 150 caracteres`, `Escribe el anuncio`, `El anuncio puede tener hasta 1000 caracteres` o `El id del anuncio no es válido`
+
+### `DELETE /anuncios/{anuncio_id}`
+
+Con la clave `CRUZ_ROJA_CLAVE`, para borrar un anuncio desde el panel. Deja de salir en Avisos de la app. 204 aunque ya no existiera, así el panel puede reintentar.
 - 503: `No se pudo publicar el anuncio`
 
 

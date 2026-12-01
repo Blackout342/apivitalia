@@ -119,6 +119,11 @@ class EmergenciaRespuesta(BaseModel):
     descripcion: str | None = None
     transcripcion: str | None = None # lo que dijo tal cual
     descrita_en: datetime | None = None
+    # abierta, asignada, en_camino, atendida o cerrada. La cierra Cruz Roja desde el panel
+    estado: str | None = None
+    cerrada_en: datetime | None = None
+    # Lo que escribió la persona en el chat y nadie del panel ha abierto
+    mensajes_sin_leer: int = 0
 
 
 class MensajeRespuesta(BaseModel):
@@ -129,6 +134,12 @@ class MensajeRespuesta(BaseModel):
     clase: Literal["texto", "voz"]  # voz es un audio que la app ya pasó a texto
     texto: str
     creado_en: datetime  # UTC
+
+
+class ChatRespuesta(BaseModel):
+    # Lo que lee la app: el estado de su emergencia y el chat. Con estado cerrada la app termina el chat
+    estado: str
+    mensajes: list[MensajeRespuesta]
 
 
 class AnuncioRespuesta(BaseModel):
