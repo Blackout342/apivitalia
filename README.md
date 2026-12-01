@@ -225,6 +225,36 @@ El navegador solo deja leerla desde los orígenes de `CORS_ORIGENES`, separados 
 
 - 401: `Falta la clave` o `La clave no es válida`
 
+### Chat de la emergencia
+
+La persona y Cruz Roja se escriben mientras llega la ayuda. Cada mensaje es `{ "id", "emergencia_id", "autor", "clase", "texto", "creado_en" }`. `autor` es `persona` o `cruz_roja`. `clase` es `texto` o `voz`, y en un audio `texto` es lo que la app transcribió. `creado_en` va en UTC. Las listas van del más viejo al más nuevo.
+
+Al mandar, el body lleva `{ "id", "texto" }` y la app también `clase`. El `id` es un UUID que pone quien manda. Si llega otra vez el mismo, la API regresa el que ya tenía y no lo duplica, así se puede reintentar sin miedo. Si no viene, la API pone uno. `texto` es obligatorio, máximo 1000 caracteres, y conserva los saltos de línea.
+
+Solo hay chat en las emergencias con cuenta, porque sin cuenta la app no sabe el id de su emergencia.
+
+#### `GET /usuarios/{id}/emergencias/{emergencia_id}/mensajes` y `POST` a la misma ruta
+
+Con token, para la app. Solo la cuenta que pidió la ayuda. El POST responde 201 con el mensaje, que se guarda con `autor: persona`.
+
+#### `GET /emergencias/{emergencia_id}/mensajes` y `POST` a la misma ruta
+
+Con la clave `CRUZ_ROJA_CLAVE`, para el panel. El POST responde 201 con el mensaje, que se guarda con `autor: cruz_roja` y `clase: texto`.
+
+- 401: falta la clave o el token, o no es válido
+- 403: el token es de otra cuenta
+- 404: `No se encontró la emergencia`
+- 409: `Esta emergencia se mandó sin cuenta, su app no puede recibir mensajes`, o `Ese id de mensaje ya se usó` en otra emergencia
+- 422: `Escribe un mensaje`, `El mensaje puede tener hasta 1000 caracteres`, `El id del mensaje no es válido` o `La clase del mensaje no es válida`
+- 503: la base falló
+
+Se guarda en la tabla `mensaje_emergencia` que ya está en la base:
+
+- `contenido` es el `texto`
+- `tipo` es `texto` o `audio`, que la API regresa como `clase` `texto` o `voz`. Los de `imagen` y `ubicacion` no salen todavía porque ni la app ni el panel los mandan
+- `remitente_id` es el id de la cuenta cuando escribe la persona y null cuando contesta el panel, porque el panel entra con una sola clave. `autor` sale de ahí: lo de la cuenta dueña de la emergencia es `persona` y todo lo demás `cruz_roja`
+- `adjunto_url`, `latitud`, `longitud`, `entregado_en` y `leido_en` se quedan en null
+
 ### `GET /anuncios`
 
 Público. Noticias del tablero de la app, iguales para todas las cuentas. Devuelve hasta 50 `{ "id", "titulo", "contenido", "publicado_en" }`, la más nueva primero. Las de un día futuro no salen hasta ese día en Monterrey; `publicado_en` es la medianoche de ese día con el offset de Monterrey.

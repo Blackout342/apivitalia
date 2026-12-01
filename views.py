@@ -29,10 +29,12 @@ from models import (
     ContactoRespuesta,
     EmergenciaRespuesta,
     MedicinaRespuesta,
+    MensajeRespuesta,
     SesionRespuesta,
     UsuarioRespuesta,
 )
-app = FastAPI(title="Vitalia")
+# Solo /docs. /redoc era una segunda página de documentación que nadie usa
+app = FastAPI(title="Vitalia", redoc_url=None)
 
 
 class ErrorAPI(Exception):
@@ -100,14 +102,18 @@ JWT_SECRETO = requerida("JWT_SECRETO")
 JWT_ALGORITMO = "HS256"
 # Clave del panel de Cruz Roja. Si falta, GET /emergencias no deja pasar a nadie.
 CRUZ_ROJA_CLAVE = os.environ.get("CRUZ_ROJA_CLAVE", "").strip()
-# Orígenes del panel separados por coma. Solo ellos pueden leer GET /emergencias desde el navegador.
+# Orígenes del panel separados por coma. Solo ellos pueden usar la API desde el navegador.
 CORS_ORIGENES = [
     origen.strip()
     for origen in os.environ.get("CORS_ORIGENES", "http://localhost:5500,http://127.0.0.1:5500").split(",")
     if origen.strip()
 ]
+# POST y Content-Type son para que el panel conteste en el chat de una emergencia
 app.add_middleware(
-    CORSMiddleware, allow_origins=CORS_ORIGENES, allow_methods=["GET"], allow_headers=["Authorization"]
+    CORSMiddleware,
+    allow_origins=CORS_ORIGENES,
+    allow_methods=["GET", "POST"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 TIPOS_SANGRE = {"A+", "A-", "B+", "B-", "AB+", "AB-", "O+", "O-"}
 
@@ -1473,6 +1479,181 @@ def describir_emergencia(
         logging.exception("No se pudo describir la emergencia")
         raise ErrorAPI(503, "No se pudo guardar la descripción")
     return emergencia_desde_fila(fila)
+
+
+# Chat de la emergencia. La persona escribe desde la app y Cruz Roja contesta desde el panel.
+# Usa la tabla mensaje_emergencia que ya está en la base. Quien escribe va en remitente_id: la cuenta
+# de la persona, o null cuando contesta el panel, que entra con una sola clave para todos.
+# La columna tipo dice audio donde la API dice voz, y el texto va en contenido.
+
+TIPO_DE_CLASE = {"texto": "texto", "voz": "audio"}
+CLASE_DE_TIPO = {tipo: clase for clase, tipo in TIPO_DE_CLASE.items()}
+MAXIMO_MENSAJE = 1000
+COLUMNAS_MENSAJE = "id, emergencia_id, remitente_id, tipo, contenido, creado_en"
+
+
+@contextmanager
+def operacion_mensajes():
+    """Una transacción del chat. Un fallo de base se responde 503."""
+    try:
+        with engine.begin() as conn:
+            yield conn
+    except ErrorAPI:
+        raise
+    except IntegrityError:
+        # dos envíos con el mismo id al mismo tiempo
+        raise ErrorAPI(409, "Ese id de mensaje ya se usó")
+    except SQLAlchemyError:
+        logging.exception("No se pudo completar la operación del chat")
+        raise ErrorAPI(503, "No se pudo completar la operación")
+
+
+def leer_mensaje_nuevo(datos: dict, clase_libre: bool) -> tuple[str, str, str]:
+    """Saca id, clase y texto del body. El id lo pone quien manda para poder reintentar sin duplicar.
+    Solo la app puede mandar audios ya pasados a texto, el panel siempre manda texto."""
+    id_mensaje = datos.get("id")
+    if id_mensaje is None:
+        id_mensaje = str(uuid.uuid4())
+    else:
+        try:
+            # el celular manda el UUID en mayúsculas, se guarda igual que los demás ids
+            id_mensaje = str(uuid.UUID(str(id_mensaje)))
+        except ValueError:
+            raise ErrorAPI(422, "El id del mensaje no es válido")
+    clase = datos.get("clase", "texto") if clase_libre else "texto"
+    if clase not in TIPO_DE_CLASE:
+        raise ErrorAPI(422, "La clase del mensaje no es válida")
+    texto = datos.get("texto")
+    if not isinstance(texto, str) or not texto.strip():
+        raise ErrorAPI(422, "Escribe un mensaje")
+    # a diferencia de la descripción, aquí se respetan los saltos de línea
+    texto = texto.strip()
+    if len(texto) > MAXIMO_MENSAJE:
+        raise ErrorAPI(422, f"El mensaje puede tener hasta {MAXIMO_MENSAJE} caracteres")
+    return id_mensaje, clase, texto
+
+
+def emergencia_del_chat(conn, emergencia_id: str, usuario_id: str | None = None):
+    """La emergencia del chat. Con usuario_id, solo si la pidió esa cuenta."""
+    fila = conn.execute(
+        text("SELECT id, usuario_id FROM emergencia WHERE id = :id"),
+        {"id": emergencia_id},
+    ).mappings().first()
+    if fila is None or (usuario_id is not None and fila["usuario_id"] != usuario_id):
+        raise ErrorAPI(404, "No se encontró la emergencia")
+    return fila
+
+
+def mensaje_desde_fila(fila, dueno_id: str | None) -> dict:
+    """Pasa la fila a la forma de la API. Lo que mandó la cuenta dueña de la emergencia es de la persona,
+    todo lo demás es de Cruz Roja. La base guarda milisegundos para que el orden no se revuelva,
+    pero creado_en sale al segundo como las demás fechas de la API."""
+    return {
+        "id": fila["id"],
+        "emergencia_id": fila["emergencia_id"],
+        "autor": "persona" if dueno_id and fila["remitente_id"] == dueno_id else "cruz_roja",
+        "clase": CLASE_DE_TIPO[fila["tipo"]],
+        "texto": fila["contenido"] or "",
+        "creado_en": fila["creado_en"].replace(microsecond=0),
+    }
+
+
+def mensajes_de(conn, emergencia) -> list[dict]:
+    # la tabla también acepta imagen y ubicación, que ni la app ni el panel mandan todavía
+    filas = conn.execute(
+        text(f"""
+            SELECT {COLUMNAS_MENSAJE}
+            FROM mensaje_emergencia
+            WHERE emergencia_id = :id AND tipo IN ('texto', 'audio')
+            ORDER BY creado_en, id
+        """),
+        {"id": emergencia["id"]},
+    ).mappings().all()
+    return [mensaje_desde_fila(fila, emergencia["usuario_id"]) for fila in filas]
+
+
+def guardar_mensaje(conn, emergencia, remitente_id: str | None, id_mensaje: str, clase: str, texto: str) -> dict:
+    """Si ese id ya está guardado en la misma emergencia regresa el que ya estaba, así un reintento no duplica."""
+    previo = conn.execute(
+        text(f"SELECT {COLUMNAS_MENSAJE} FROM mensaje_emergencia WHERE id = :id"),
+        {"id": id_mensaje},
+    ).mappings().first()
+    if previo is not None:
+        if (
+            previo["emergencia_id"] != emergencia["id"]
+            or previo["remitente_id"] != remitente_id
+            or previo["tipo"] not in CLASE_DE_TIPO
+        ):
+            raise ErrorAPI(409, "Ese id de mensaje ya se usó")
+        return mensaje_desde_fila(previo, emergencia["usuario_id"])
+    nuevo = {
+        "id": id_mensaje,
+        "emergencia_id": emergencia["id"],
+        "remitente_id": remitente_id,
+        "tipo": TIPO_DE_CLASE[clase],
+        "contenido": texto,
+        "creado_en": ahora(),
+    }
+    conn.execute(
+        text(f"""
+            INSERT INTO mensaje_emergencia ({COLUMNAS_MENSAJE})
+            VALUES (:id, :emergencia_id, :remitente_id, :tipo, :contenido, :creado_en)
+        """),
+        nuevo,
+    )
+    return mensaje_desde_fila(nuevo, emergencia["usuario_id"])
+
+
+@app.get(
+    "/emergencias/{emergencia_id}/mensajes",
+    response_model=list[MensajeRespuesta],
+    dependencies=[Depends(clave_cruz_roja)],
+)
+def mensajes_para_cruz_roja(emergencia_id: str):
+    """El chat de una emergencia para el panel, del más viejo al más nuevo."""
+    with operacion_mensajes() as conn:
+        return mensajes_de(conn, emergencia_del_chat(conn, emergencia_id))
+
+
+@app.post(
+    "/emergencias/{emergencia_id}/mensajes",
+    response_model=MensajeRespuesta,
+    status_code=201,
+    dependencies=[Depends(clave_cruz_roja)],
+)
+def mensaje_de_cruz_roja(emergencia_id: str, datos: dict = Body(...)):
+    """Cruz Roja le escribe a la persona desde el panel."""
+    id_mensaje, clase, texto = leer_mensaje_nuevo(datos, clase_libre=False)
+    with operacion_mensajes() as conn:
+        emergencia = emergencia_del_chat(conn, emergencia_id)
+        # sin cuenta la app no tiene el id de su emergencia, así que nunca vería la respuesta
+        if emergencia["usuario_id"] is None:
+            raise ErrorAPI(409, "Esta emergencia se mandó sin cuenta, su app no puede recibir mensajes")
+        return guardar_mensaje(conn, emergencia, None, id_mensaje, clase, texto)
+
+
+@app.get("/usuarios/{usuario_id}/emergencias/{emergencia_id}/mensajes", response_model=list[MensajeRespuesta])
+def mensajes_para_la_persona(usuario_id: str, emergencia_id: str, token_id: str = Depends(usuario_actual)):
+    """El chat de la emergencia para la app, incluidas las respuestas de Cruz Roja."""
+    exigir_propio(token_id, usuario_id)
+    with operacion_mensajes() as conn:
+        return mensajes_de(conn, emergencia_del_chat(conn, emergencia_id, usuario_id))
+
+
+@app.post(
+    "/usuarios/{usuario_id}/emergencias/{emergencia_id}/mensajes",
+    response_model=MensajeRespuesta,
+    status_code=201,
+)
+def mensaje_de_la_persona(
+    usuario_id: str, emergencia_id: str, datos: dict = Body(...), token_id: str = Depends(usuario_actual)
+):
+    """La persona le escribe a Cruz Roja desde la app, en texto o con un audio ya pasado a texto."""
+    exigir_propio(token_id, usuario_id)
+    id_mensaje, clase, texto = leer_mensaje_nuevo(datos, clase_libre=True)
+    with operacion_mensajes() as conn:
+        emergencia = emergencia_del_chat(conn, emergencia_id, usuario_id)
+        return guardar_mensaje(conn, emergencia, usuario_id, id_mensaje, clase, texto)
 
 
 @app.get("/anuncios", response_model=list[AnuncioRespuesta])

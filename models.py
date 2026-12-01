@@ -121,6 +121,16 @@ class EmergenciaRespuesta(BaseModel):
     descrita_en: datetime | None = None
 
 
+class MensajeRespuesta(BaseModel):
+    # Un mensaje del chat de una emergencia, entre la persona y Cruz Roja
+    id: str
+    emergencia_id: str
+    autor: Literal["persona", "cruz_roja"]
+    clase: Literal["texto", "voz"]  # voz es un audio que la app ya pasó a texto
+    texto: str
+    creado_en: datetime  # UTC
+
+
 class AnuncioRespuesta(BaseModel):
     # Noticia del tablero de la app, es la misma para todas las cuentas
     id: str
