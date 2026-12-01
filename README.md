@@ -267,19 +267,22 @@ Se guarda en la tabla `mensaje_emergencia` que ya está en la base:
 
 ### `GET /anuncios`
 
-Público. Noticias del tablero de la app, iguales para todas las cuentas. Devuelve hasta 50 `{ "id", "titulo", "contenido", "publicado_en" }`, la más nueva primero. Las de un día futuro no salen hasta ese día en Monterrey; `publicado_en` es la medianoche de ese día con el offset de Monterrey.
+Público. Lo que sale en Avisos de la app, igual para todas las cuentas. Devuelve hasta 50 `{ "id", "titulo", "contenido", "publicado_en" }`, el más nuevo primero. `publicado_en` va en UTC.
+
+Se guardan en la tabla `aviso`: los que tienen `usuario_id` null son para todas las cuentas y son los únicos que salen aquí. Los que traen `usuario_id` son de una sola cuenta.
 
 ### `POST /anuncios`
 
-Con la clave `CRUZ_ROJA_CLAVE`, para el botón Escribir anuncio del panel. Body: `{ "id", "titulo", "contenido" }`. Se publica con la fecha de hoy en Monterrey y sale en Avisos de la app para todas las cuentas. El `id` es un UUID que pone el panel. Si llega otra vez el mismo, regresa el que ya estaba y no lo publica dos veces. Si no viene, la API pone uno. `titulo` va en un renglón, máximo 150 caracteres. `contenido` conserva los saltos de línea, máximo 1000. 201 con el anuncio, en la misma forma que `GET /anuncios`.
+Con la clave `CRUZ_ROJA_CLAVE`, para el botón Escribir anuncio del panel. Body: `{ "id", "titulo", "contenido" }`. Se guarda en `aviso` sin `usuario_id` y sale en Avisos de la app para todas las cuentas. El `id` es un UUID que pone el panel. Si llega otra vez el mismo, regresa el que ya estaba y no lo publica dos veces. Si no viene, la API pone uno. `titulo` va en un renglón, máximo 120 caracteres. `contenido` conserva los saltos de línea, máximo 500. 201 con el anuncio, en la misma forma que `GET /anuncios`.
 
 - 401: `Falta la clave` o `La clave no es válida`
-- 422: `Escribe un título`, `El título puede tener hasta 150 caracteres`, `Escribe el anuncio`, `El anuncio puede tener hasta 1000 caracteres` o `El id del anuncio no es válido`
+- 409: `Ese id de anuncio ya se usó` en un aviso de una sola cuenta
+- 422: `Escribe un título`, `El título puede tener hasta 120 caracteres`, `Escribe el anuncio`, `El anuncio puede tener hasta 500 caracteres` o `El id del anuncio no es válido`
+- 503: `No se pudo publicar el anuncio`
 
 ### `DELETE /anuncios/{anuncio_id}`
 
-Con la clave `CRUZ_ROJA_CLAVE`, para borrar un anuncio desde el panel. Deja de salir en Avisos de la app. 204 aunque ya no existiera, así el panel puede reintentar.
-- 503: `No se pudo publicar el anuncio`
+Con la clave `CRUZ_ROJA_CLAVE`, para borrar un anuncio desde el panel. Deja de salir en Avisos de la app. Solo borra avisos para todas las cuentas, nunca los de una cuenta. 204 aunque ya no existiera, así el panel puede reintentar.
 
 
 

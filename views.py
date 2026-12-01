@@ -20,7 +20,7 @@ from fastapi import Body, Depends, FastAPI, Header, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import Date, DateTime, bindparam, create_engine, event, text
+from sqlalchemy import DateTime, bindparam, create_engine, event, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from models import (
@@ -1734,43 +1734,37 @@ def mensaje_de_la_persona(
         return guardar_mensaje(conn, emergencia, usuario_id, id_mensaje, clase, texto)
 
 
-ZONA_ANUNCIOS = ZoneInfo("America/Monterrey")
-MAXIMO_TITULO_ANUNCIO = 150
-MAXIMO_ANUNCIO = 1000
-
-
-def hoy_en_monterrey() -> date:
-    return ahora().replace(tzinfo=timezone.utc).astimezone(ZONA_ANUNCIOS).date()
+# Los anuncios viven en la tabla aviso. Un aviso con usuario_id null es para todas las cuentas y sale
+# en Avisos de la app. Los que traen usuario_id son de una sola cuenta y no salen aquí.
+# El título va hasta 120 aunque la columna aguante más, y el contenido hasta 500 como la columna.
+MAXIMO_TITULO_ANUNCIO = 120
+MAXIMO_ANUNCIO = 500
+COLUMNAS_ANUNCIO = "id, titulo, contenido, creado_en"
 
 
 def anuncio_desde_fila(fila) -> dict:
-    # La app espera un instante con zona: el día empieza a medianoche de Monterrey
+    # La app lee publicado_en como ISO 8601 con zona, por eso va en UTC
     return {
         "id": fila["id"],
         "titulo": fila["titulo"],
-        "contenido": fila["descripcion"],
-        "publicado_en": datetime.combine(fila["fecha"], datetime.min.time(), tzinfo=ZONA_ANUNCIOS),
+        "contenido": fila["contenido"],
+        "publicado_en": fila["creado_en"].replace(microsecond=0, tzinfo=timezone.utc),
     }
 
 
 @app.get("/anuncios", response_model=list[AnuncioRespuesta])
 def listar_anuncios():
-    """Noticias del tablero, la más nueva primero. Son públicas, no piden token.
-    La tabla guarda solo el día (fecha). Las de un día futuro no salen hasta ese día en Monterrey."""
-    hoy = hoy_en_monterrey()
+    """Avisos para todas las cuentas, el más nuevo primero. Son públicos, no piden token."""
     try:
         with engine.connect() as conn:
             filas = conn.execute(
-                text("""
-                    SELECT id, titulo, descripcion, fecha
-                    FROM anuncio
-                    WHERE fecha <= :hoy
-                    ORDER BY fecha DESC, id
+                text(f"""
+                    SELECT {COLUMNAS_ANUNCIO}
+                    FROM aviso
+                    WHERE usuario_id IS NULL
+                    ORDER BY creado_en DESC, id
                     LIMIT 50
                 """)
-                .columns(fecha=Date())
-                .bindparams(bindparam("hoy", type_=Date())),
-                {"hoy": hoy},
             ).mappings().all()
     except SQLAlchemyError:
         logging.exception("No se pudieron leer los anuncios")
@@ -1785,8 +1779,9 @@ def listar_anuncios():
     dependencies=[Depends(clave_cruz_roja)],
 )
 def publicar_anuncio(datos: dict = Body(...)):
-    """Cruz Roja escribe un aviso desde el panel. Sale hoy en Avisos de la app, igual para todas las cuentas.
-    Si llega otra vez el mismo id regresa el que ya estaba, así un reintento no lo publica dos veces."""
+    """Cruz Roja escribe un aviso desde el panel. Sale en Avisos de la app, igual para todas las cuentas.
+    Se guarda en aviso sin usuario_id. Si llega otra vez el mismo id regresa el que ya estaba,
+    así un reintento no lo publica dos veces."""
     id_anuncio = leer_id_cliente(datos.get("id"), "El id del anuncio no es válido")
     titulo = datos.get("titulo")
     if not isinstance(titulo, str) or not titulo.strip():
@@ -1803,23 +1798,25 @@ def publicar_anuncio(datos: dict = Body(...)):
     if len(contenido) > MAXIMO_ANUNCIO:
         raise ErrorAPI(422, f"El anuncio puede tener hasta {MAXIMO_ANUNCIO} caracteres")
 
-    leer = (
-        text("SELECT id, titulo, descripcion, fecha FROM anuncio WHERE id = :id")
-        .columns(fecha=Date())
-    )
     try:
         with engine.begin() as conn:
-            previo = conn.execute(leer, {"id": id_anuncio}).mappings().first()
+            previo = conn.execute(
+                text(f"SELECT {COLUMNAS_ANUNCIO} FROM aviso WHERE id = :id AND usuario_id IS NULL"),
+                {"id": id_anuncio},
+            ).mappings().first()
             if previo is not None:
                 return anuncio_desde_fila(previo)
-            nuevo = {"id": id_anuncio, "titulo": titulo, "descripcion": contenido, "fecha": hoy_en_monterrey()}
+            nuevo = {"id": id_anuncio, "titulo": titulo, "contenido": contenido, "creado_en": ahora().replace(microsecond=0)}
             conn.execute(
                 text("""
-                    INSERT INTO anuncio (id, titulo, descripcion, fecha)
-                    VALUES (:id, :titulo, :descripcion, :fecha)
-                """).bindparams(bindparam("fecha", type_=Date())),
+                    INSERT INTO aviso (id, usuario_id, titulo, contenido, creado_en)
+                    VALUES (:id, NULL, :titulo, :contenido, :creado_en)
+                """),
                 nuevo,
             )
+    except IntegrityError:
+        # ese id ya es de un aviso de una sola cuenta
+        raise ErrorAPI(409, "Ese id de anuncio ya se usó")
     except SQLAlchemyError:
         logging.exception("No se pudo publicar el anuncio")
         raise ErrorAPI(503, "No se pudo publicar el anuncio")
@@ -1829,10 +1826,11 @@ def publicar_anuncio(datos: dict = Body(...)):
 @app.delete("/anuncios/{anuncio_id}", status_code=204, dependencies=[Depends(clave_cruz_roja)])
 def borrar_anuncio(anuncio_id: str):
     """Cruz Roja quita un anuncio desde el panel y deja de salir en Avisos de la app.
+    Solo borra avisos para todas las cuentas, nunca los de una cuenta.
     Borrar otra vez el mismo no falla, para que el panel pueda reintentar."""
     try:
         with engine.begin() as conn:
-            conn.execute(text("DELETE FROM anuncio WHERE id = :id"), {"id": anuncio_id})
+            conn.execute(text("DELETE FROM aviso WHERE id = :id AND usuario_id IS NULL"), {"id": anuncio_id})
     except SQLAlchemyError:
         logging.exception("No se pudo borrar el anuncio")
         raise ErrorAPI(503, "No se pudo borrar el anuncio")
