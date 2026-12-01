@@ -187,6 +187,13 @@ Con token. Registra una medicina que el usuario anota por su cuenta. Body: `{ "i
 - 409: esa medicina ya está registrada
 - 404: no existe esa cuenta
 
+### `PUT /usuarios/{id}/medicinas/{medicina_id}`
+
+Con token. Edita una medicina activa. Body: `{ "nombre", "dosis", "indicaciones" }`, con las mismas reglas que al registrar (`nombre` obligatorio). Reemplaza los tres campos: `dosis` o `indicaciones` en null o vacías se borran. La receta y las enfermedades se conservan. 200 con la medicina actualizada.
+
+- 404: no existe esa medicina activa en esta cuenta
+- 422: el id no es un UUID o los datos no son válidos
+
 ### `DELETE /usuarios/{id}/medicinas/{medicina_id}`
 
 Con token. Borrado lógico: la fila se queda con `activa = 0` (y `actualizado_en` con la hora del borrado) y deja de salir en la lista y en la ficha de las emergencias. Borrar otra vez la misma regresa 204, para que el celular pueda reintentar.

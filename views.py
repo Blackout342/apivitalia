@@ -1102,6 +1102,11 @@ def listar_medicinas(usuario_id: str, token_id: str = Depends(usuario_actual)):
         logging.exception("No se pudieron leer las medicinas")
         raise ErrorAPI(503, "No se pudo consultar la base de datos")
 
+    return agrupar_medicinas(filas)
+
+
+def agrupar_medicinas(filas) -> list[dict]:
+    """Junta en una sola medicina las filas que trae QUERY_MEDICINAS por cada enfermedad."""
     medicinas: dict[str, dict] = {}
     for fila in filas:
         medicina = medicinas.get(fila["id"])
@@ -1179,6 +1184,43 @@ def registrar_medicina(usuario_id: str, datos: dict = Body(...), token_id: str =
         "receta": None,
         "creado_en": fila["creado_en"],
     }
+
+
+@app.put("/usuarios/{usuario_id}/medicinas/{medicina_id}", response_model=MedicinaRespuesta)
+def editar_medicina(usuario_id: str, medicina_id: str, datos: dict = Body(...), token_id: str = Depends(usuario_actual)):
+    """Cambia nombre, dosis e indicaciones de una medicina activa. El horario no se manda: vive en el celular.
+    La receta y las enfermedades se conservan."""
+    exigir_propio(token_id, usuario_id)
+    # Mismas reglas que al registrar. El id de la ruta manda sobre el del cuerpo.
+    cambios = leer_medicina_nueva({**datos, "id": medicina_id})
+    try:
+        with engine.begin() as conn:
+            cuenta_existente(conn, usuario_id)
+            existe = conn.execute(
+                text("""
+                    SELECT 1 FROM medicina m
+                    JOIN historial_medico h ON h.id = m.historial_id
+                    WHERE m.id = :id AND h.usuario_id = :usuario_id AND m.activa = 1
+                """),
+                {"id": cambios["id"], "usuario_id": usuario_id},
+            ).scalar()
+            if existe is None:
+                raise ErrorAPI(404, "No existe esa medicina")
+            conn.execute(
+                text("""
+                    UPDATE medicina
+                    SET nombre = :nombre, dosis = :dosis, indicaciones = :indicaciones, actualizado_en = :momento
+                    WHERE id = :id
+                """),
+                {**cambios, "momento": ahora()},
+            )
+            filas = conn.execute(QUERY_MEDICINAS, {"usuario_id": usuario_id}).mappings().all()
+    except ErrorAPI:
+        raise
+    except SQLAlchemyError:
+        logging.exception("No se pudo editar la medicina")
+        raise ErrorAPI(503, "No se pudo editar la medicina")
+    return next(m for m in agrupar_medicinas(filas) if m["id"] == cambios["id"])
 
 
 @app.delete("/usuarios/{usuario_id}/medicinas/{medicina_id}", status_code=204)
