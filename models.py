@@ -124,6 +124,8 @@ class EmergenciaRespuesta(BaseModel):
     cerrada_en: datetime | None = None
     # Lo que escribió la persona en el chat y nadie del panel ha abierto
     mensajes_sin_leer: int = 0
+    # Cruz Roja la marca como resuelta para quitarla de la vista del panel. Sigue en la base
+    resuelta: bool = False
 
 
 class MensajeRespuesta(BaseModel):

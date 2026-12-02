@@ -1458,7 +1458,7 @@ COLUMNAS_EMERGENCIA_BASE = "id, usuario_id, latitud, longitud, telefono_llamado,
 
 # mensajes_sin_leer cuenta lo que escribió la persona y nadie del panel ha abierto todavía
 COLUMNAS_EMERGENCIA = """id, usuario_id, latitud, longitud, telefono_llamado, origen, datos_enviados, creado_en,
-                descripcion, transcripcion, descrita_en, estado, cerrada_en,
+                descripcion, transcripcion, descrita_en, estado, cerrada_en, resuelta,
                 (SELECT COUNT(*) FROM mensaje_emergencia m
                  WHERE m.emergencia_id = emergencia.id AND m.remitente_tipo = 'usuario'
                    AND m.leido_en IS NULL AND m.tipo IN ('texto', 'audio')) AS mensajes_sin_leer"""
@@ -1472,21 +1472,30 @@ ESTADOS_EMERGENCIA = {"abierta", "asignada", "en_camino", "atendida", "cerrada"}
     dependencies=[Depends(clave_cruz_roja)],
 )
 def cambiar_estado_emergencia(emergencia_id: str, datos: dict = Body(...)):
-    """Cruz Roja cierra o vuelve a abrir una emergencia desde el panel. Body: { "estado" }.
-    Al cerrarla se guarda cerrada_en, la app de la persona lo ve en su chat y el chat ya no acepta mensajes."""
-    estado = datos.get("estado")
-    if estado not in ESTADOS_EMERGENCIA:
-        raise ErrorAPI(422, "El estado no es válido")
+    """Cruz Roja cierra o vuelve a abrir una emergencia desde el panel, o la marca como resuelta.
+    Body: { "estado" }, { "resuelta" } o los dos.
+    Al cerrarla se guarda cerrada_en, la app de la persona lo ve en su chat y el chat ya no acepta mensajes.
+    Resuelta solo la quita de la vista del panel, no cambia el estado ni el chat."""
+    cambios = []
+    valores = {"ahora": ahora().replace(microsecond=0), "id": emergencia_id}
+    if "estado" in datos:
+        if datos["estado"] not in ESTADOS_EMERGENCIA:
+            raise ErrorAPI(422, "El estado no es válido")
+        cambios.append("estado = :estado")
+        cambios.append("cerrada_en = CASE WHEN :estado = 'cerrada' THEN COALESCE(cerrada_en, :ahora) ELSE NULL END")
+        valores["estado"] = datos["estado"]
+    if "resuelta" in datos:
+        if not isinstance(datos["resuelta"], bool):
+            raise ErrorAPI(422, "resuelta debe ser true o false")
+        cambios.append("resuelta = :resuelta")
+        valores["resuelta"] = datos["resuelta"]
+    if not cambios:
+        raise ErrorAPI(422, "Manda estado o resuelta")
     try:
         with engine.begin() as conn:
             cambiadas = conn.execute(
-                text("""
-                    UPDATE emergencia
-                    SET estado = :estado,
-                        cerrada_en = CASE WHEN :estado = 'cerrada' THEN COALESCE(cerrada_en, :ahora) ELSE NULL END
-                    WHERE id = :id
-                """),
-                {"estado": estado, "ahora": ahora().replace(microsecond=0), "id": emergencia_id},
+                text(f"UPDATE emergencia SET {', '.join(cambios)} WHERE id = :id"),
+                valores,
             ).rowcount
             if cambiadas == 0:
                 raise ErrorAPI(404, "No se encontró la emergencia")
