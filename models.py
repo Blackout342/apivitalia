@@ -141,6 +141,8 @@ class MensajeRespuesta(BaseModel):
 class ChatRespuesta(BaseModel):
     # Lo que lee la app: el estado de su emergencia y el chat. Con estado cerrada la app termina el chat
     estado: str
+    # Las que el panel marcó resueltas antes de que eso las cerrara: la app también termina el chat
+    resuelta: bool = False
     mensajes: list[MensajeRespuesta]
 
 

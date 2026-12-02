@@ -1475,9 +1475,13 @@ def cambiar_estado_emergencia(emergencia_id: str, datos: dict = Body(...)):
     """Cruz Roja cierra o vuelve a abrir una emergencia desde el panel, o la marca como resuelta.
     Body: { "estado" }, { "resuelta" } o los dos.
     Al cerrarla se guarda cerrada_en y se marca resuelta, salvo indicacion explicita del panel.
-    Al reabrirla vuelve a quedar pendiente. Resuelta por si sola no cambia el estado ni el chat."""
+    Al reabrirla vuelve a quedar pendiente. El panel ya no tiene boton de cerrar: marcarla resuelta
+    (sin mandar estado) tambien la cierra, asi la app de la persona termina el chat y quita la burbuja.
+    Regresarla a la lista solo le quita lo resuelta; el chat no se vuelve a abrir."""
     cambios = []
     valores = {"ahora": ahora().replace(microsecond=0), "id": emergencia_id}
+    if "estado" not in datos and datos.get("resuelta") is True:
+        datos = {**datos, "estado": "cerrada"}
     if "estado" in datos:
         if datos["estado"] not in ESTADOS_EMERGENCIA:
             raise ErrorAPI(422, "El estado no es válido")
@@ -1638,7 +1642,7 @@ def leer_mensaje_nuevo(datos: dict, clase_libre: bool) -> tuple[str, str, str]:
 def emergencia_del_chat(conn, emergencia_id: str, usuario_id: str | None = None):
     """La emergencia del chat. Con usuario_id, solo si la pidió esa cuenta."""
     fila = conn.execute(
-        text("SELECT id, usuario_id, estado FROM emergencia WHERE id = :id"),
+        text("SELECT id, usuario_id, estado, resuelta FROM emergencia WHERE id = :id"),
         {"id": emergencia_id},
     ).mappings().first()
     if fila is None or (usuario_id is not None and fila["usuario_id"] != usuario_id):
@@ -1769,7 +1773,11 @@ def mensajes_para_la_persona(usuario_id: str, emergencia_id: str, token_id: str 
     with operacion_mensajes() as conn:
         emergencia = emergencia_del_chat(conn, emergencia_id, usuario_id)
         marcar_leidos(conn, emergencia, de_la_persona=False)
-        return {"estado": emergencia["estado"] or "abierta", "mensajes": mensajes_de(conn, emergencia)}
+        return {
+            "estado": emergencia["estado"] or "abierta",
+            "resuelta": bool(emergencia["resuelta"]),
+            "mensajes": mensajes_de(conn, emergencia),
+        }
 
 
 @app.post(

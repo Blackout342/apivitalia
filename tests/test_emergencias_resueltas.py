@@ -65,11 +65,19 @@ class EmergenciasResueltasTests(unittest.TestCase):
             self.assertFalse(respuesta.json()["resuelta"])
             self.assertIsNone(respuesta.json()["cerrada_en"])
 
-    def test_el_panel_puede_marcar_resuelta_sin_cerrar_el_chat(self):
+    def test_marcar_resuelta_cierra_el_chat(self):
         respuesta = self.cambiar({"resuelta": True})
         self.assertEqual(respuesta.status_code, 200, respuesta.text)
         self.assertTrue(respuesta.json()["resuelta"])
-        self.assertEqual(respuesta.json()["estado"], "abierta")
+        self.assertEqual(respuesta.json()["estado"], "cerrada")
+        self.assertIsNotNone(respuesta.json()["cerrada_en"])
+
+    def test_regresar_a_la_lista_no_reabre_el_chat(self):
+        self.cambiar({"resuelta": True})
+        respuesta = self.cambiar({"resuelta": False})
+        self.assertEqual(respuesta.status_code, 200, respuesta.text)
+        self.assertFalse(respuesta.json()["resuelta"])
+        self.assertEqual(respuesta.json()["estado"], "cerrada")
 
     def test_se_respeta_la_decision_explicita_del_panel(self):
         respuesta = self.cambiar({"estado": "cerrada", "resuelta": False})
