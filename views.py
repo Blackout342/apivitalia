@@ -1567,13 +1567,16 @@ def describir_emergencia(
 
 
 # Chat de la emergencia. La persona escribe desde la app y Cruz Roja contesta desde el panel.
-# Usa la tabla mensaje_emergencia que ya está en la base. Quien escribe va en remitente_tipo: usuario
-# cuando es la persona (con su cuenta en remitente_usuario_id) y personal cuando contesta el panel.
-# El panel entra con una sola clave para todos, así que remitente_personal_id se queda en null.
-# La columna tipo dice audio donde la API dice voz, y el texto va en contenido.
+# Usa la tabla mensaje_emergencia que ya está en la base. Tiene dos reglas (CHECK) que deciden cómo se guarda:
+# - chk_mensaje_remitente: personal pide un remitente_personal_id de personal_cruz_roja. El panel entra con
+#   una sola clave y no tiene cuentas de personal, así que lo del panel va como sistema, sin ids.
+#   Lo de la persona va como usuario con su cuenta en remitente_usuario_id.
+# - chk_mensaje_contenido: audio pide adjunto_url. La app solo manda la transcripción, no el archivo,
+#   así que un audio se guarda como texto con lo que dijo.
 
-TIPO_DE_CLASE = {"texto": "texto", "voz": "audio"}
-CLASE_DE_TIPO = {tipo: clase for clase, tipo in TIPO_DE_CLASE.items()}
+# Lo que la API lee de la tabla. Un audio con archivo lo podría guardar otro sistema
+CLASE_DE_TIPO = {"texto": "texto", "audio": "voz"}
+CLASES_MENSAJE = {"texto", "voz"}
 MAXIMO_MENSAJE = 1000
 COLUMNAS_MENSAJE = "id, emergencia_id, remitente_tipo, remitente_usuario_id, tipo, contenido, creado_en"
 
@@ -1610,7 +1613,7 @@ def leer_mensaje_nuevo(datos: dict, clase_libre: bool) -> tuple[str, str, str]:
     Solo la app puede mandar audios ya pasados a texto, el panel siempre manda texto."""
     id_mensaje = leer_id_cliente(datos.get("id"), "El id del mensaje no es válido")
     clase = datos.get("clase", "texto") if clase_libre else "texto"
-    if clase not in TIPO_DE_CLASE:
+    if clase not in CLASES_MENSAJE:
         raise ErrorAPI(422, "La clase del mensaje no es válida")
     texto = datos.get("texto")
     if not isinstance(texto, str) or not texto.strip():
@@ -1680,10 +1683,10 @@ def mensajes_de(conn, emergencia) -> list[dict]:
     return [mensaje_desde_fila(fila) for fila in filas]
 
 
-def guardar_mensaje(conn, emergencia, usuario_id: str | None, id_mensaje: str, clase: str, texto: str) -> dict:
-    """Con usuario_id lo manda la persona, sin él lo manda el panel.
+def guardar_mensaje(conn, emergencia, usuario_id: str | None, id_mensaje: str, texto: str) -> dict:
+    """Con usuario_id lo manda la persona, sin él lo manda el panel. Siempre se guarda como texto.
     Si ese id ya está guardado en la misma emergencia regresa el que ya estaba, así un reintento no duplica."""
-    remitente_tipo = "usuario" if usuario_id else "personal"
+    remitente_tipo = "usuario" if usuario_id else "sistema"
     previo = conn.execute(
         text(f"SELECT {COLUMNAS_MENSAJE} FROM mensaje_emergencia WHERE id = :id"),
         {"id": id_mensaje},
@@ -1702,7 +1705,7 @@ def guardar_mensaje(conn, emergencia, usuario_id: str | None, id_mensaje: str, c
         "emergencia_id": emergencia["id"],
         "remitente_tipo": remitente_tipo,
         "remitente_usuario_id": usuario_id,
-        "tipo": TIPO_DE_CLASE[clase],
+        "tipo": "texto",
         "contenido": texto,
         "creado_en": ahora(),
     }
@@ -1738,14 +1741,14 @@ def mensajes_para_cruz_roja(emergencia_id: str):
 )
 def mensaje_de_cruz_roja(emergencia_id: str, datos: dict = Body(...)):
     """Cruz Roja le escribe a la persona desde el panel."""
-    id_mensaje, clase, texto = leer_mensaje_nuevo(datos, clase_libre=False)
+    id_mensaje, _, texto = leer_mensaje_nuevo(datos, clase_libre=False)
     with operacion_mensajes() as conn:
         emergencia = emergencia_del_chat(conn, emergencia_id)
         # sin cuenta la app no tiene el id de su emergencia, así que nunca vería la respuesta
         if emergencia["usuario_id"] is None:
             raise ErrorAPI(409, "Esta emergencia se mandó sin cuenta, su app no puede recibir mensajes")
         exigir_abierta(emergencia)
-        return guardar_mensaje(conn, emergencia, None, id_mensaje, clase, texto)
+        return guardar_mensaje(conn, emergencia, None, id_mensaje, texto)
 
 
 @app.get("/usuarios/{usuario_id}/emergencias/{emergencia_id}/mensajes", response_model=ChatRespuesta)
@@ -1769,11 +1772,11 @@ def mensaje_de_la_persona(
 ):
     """La persona le escribe a Cruz Roja desde la app, en texto o con un audio ya pasado a texto."""
     exigir_propio(token_id, usuario_id)
-    id_mensaje, clase, texto = leer_mensaje_nuevo(datos, clase_libre=True)
+    id_mensaje, _, texto = leer_mensaje_nuevo(datos, clase_libre=True)
     with operacion_mensajes() as conn:
         emergencia = emergencia_del_chat(conn, emergencia_id, usuario_id)
         exigir_abierta(emergencia)
-        return guardar_mensaje(conn, emergencia, usuario_id, id_mensaje, clase, texto)
+        return guardar_mensaje(conn, emergencia, usuario_id, id_mensaje, texto)
 
 
 # Los anuncios viven en la tabla aviso. Un aviso con usuario_id null es para todas las cuentas y sale
