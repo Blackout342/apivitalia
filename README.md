@@ -234,10 +234,17 @@ El navegador solo deja usar la API desde los orígenes de `CORS_ORIGENES`, separ
 
 ### `PATCH /emergencias/{emergencia_id}`
 
-Con la clave `CRUZ_ROJA_CLAVE`, para el botón Cerrar del panel. Body: `{ "estado" }` con uno de los cinco estados. Con `cerrada` se guarda `cerrada_en` (cerrarla otra vez no lo cambia), con cualquier otro se borra. La persona no cierra su emergencia: la app lo ve en su chat y lo termina. 200 con la emergencia.
+Con la clave `CRUZ_ROJA_CLAVE`, para el botón Cerrar del panel. Body: `{ "estado" }`, `{ "resuelta" }` o ambos. Con `cerrada` se guarda `cerrada_en` (cerrarla otra vez no lo cambia) y `resuelta` pasa a `true`. Al cambiar a otro estado se borra `cerrada_en` y `resuelta` pasa a `false`, por lo que vuelve a aparecer como pendiente. Si el panel manda `resuelta` explícitamente, se respeta ese booleano. Mandar solo `resuelta` cambia la visibilidad del panel sin cambiar el estado ni el chat. La persona no cierra su emergencia: la app lo ve en su chat y lo termina. 200 con la emergencia.
 
 - 404: `No se encontró la emergencia`
-- 422: `El estado no es válido`
+- 422: `El estado no es válido` o `resuelta debe ser true o false`
+
+Pruebas locales de cierre y resolución (usan SQLite en memoria, sin la base de producción):
+
+```sh
+python -m pip install -r requirements-dev.txt
+python -m unittest discover -s tests -p 'test_emergencias_resueltas.py' -v
+```
 
 ### Chat de la emergencia
 

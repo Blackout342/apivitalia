@@ -1474,8 +1474,8 @@ ESTADOS_EMERGENCIA = {"abierta", "asignada", "en_camino", "atendida", "cerrada"}
 def cambiar_estado_emergencia(emergencia_id: str, datos: dict = Body(...)):
     """Cruz Roja cierra o vuelve a abrir una emergencia desde el panel, o la marca como resuelta.
     Body: { "estado" }, { "resuelta" } o los dos.
-    Al cerrarla se guarda cerrada_en, la app de la persona lo ve en su chat y el chat ya no acepta mensajes.
-    Resuelta solo la quita de la vista del panel, no cambia el estado ni el chat."""
+    Al cerrarla se guarda cerrada_en y se marca resuelta, salvo indicacion explicita del panel.
+    Al reabrirla vuelve a quedar pendiente. Resuelta por si sola no cambia el estado ni el chat."""
     cambios = []
     valores = {"ahora": ahora().replace(microsecond=0), "id": emergencia_id}
     if "estado" in datos:
@@ -1484,11 +1484,12 @@ def cambiar_estado_emergencia(emergencia_id: str, datos: dict = Body(...)):
         cambios.append("estado = :estado")
         cambios.append("cerrada_en = CASE WHEN :estado = 'cerrada' THEN COALESCE(cerrada_en, :ahora) ELSE NULL END")
         valores["estado"] = datos["estado"]
-    if "resuelta" in datos:
-        if not isinstance(datos["resuelta"], bool):
+    if "resuelta" in datos or "estado" in datos:
+        resuelta = datos["resuelta"] if "resuelta" in datos else datos["estado"] == "cerrada"
+        if not isinstance(resuelta, bool):
             raise ErrorAPI(422, "resuelta debe ser true o false")
         cambios.append("resuelta = :resuelta")
-        valores["resuelta"] = datos["resuelta"]
+        valores["resuelta"] = resuelta
     if not cambios:
         raise ErrorAPI(422, "Manda estado o resuelta")
     try:
